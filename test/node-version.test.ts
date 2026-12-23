@@ -53,9 +53,9 @@ test('old Node with --quiet: silent, the line goes to import.log', () => {
   runOnOldNode('import', '--quiet');
   const log = join(store, 'import.log');
   const lines = readFileSync(log, 'utf8').split('\n');
-  assert.equal(lines.length, 3);
+  assert.equal(lines.length, 2); // the second run does not repeat the line
   assert.ok(lines[0]!.endsWith(message));
-  assert.equal(lines[2], '');
+  assert.equal(lines[1], '');
   assert.equal(statSync(log).mode & 0o777, 0o600);
 });
 

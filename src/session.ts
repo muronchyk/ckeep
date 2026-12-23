@@ -145,21 +145,26 @@ export const renderMessages = (messages: LogMessage[]): string[] => messages.map
 /** At least one part. Joined without a separator, the parts give the whole text: nothing is lost or repeated. */
 export function toParts(messages: LogMessage[]): string[] {
   const parts = [''];
-  for (const block of renderMessages(messages)) {
-    if (parts.at(-1) !== '' && parts.at(-1)!.length + block.length > PART_LIMIT) parts.push('');
-    let rest = block;
-    while (rest.length > PART_LIMIT) {
-      const end = cutPoint(rest);
-      parts[parts.length - 1] = rest.slice(0, end);
-      parts.push('');
-      rest = rest.slice(end);
-    }
-    parts[parts.length - 1] += rest;
+  for (const piece of renderMessages(messages).flatMap(splitText)) {
+    if (parts.at(-1) !== '' && parts.at(-1)!.length + piece.length > PART_LIMIT) parts.push('');
+    parts[parts.length - 1] += piece;
   }
   return parts;
 }
 
-/** Where to divide a message that is longer than a part: after a line if one ends nearby, and never inside an emoji. */
+/** Pieces of at most PART_LIMIT characters; at least one. */
+export function splitText(text: string): string[] {
+  const pieces: string[] = [];
+  let rest = text;
+  while (rest.length > PART_LIMIT) {
+    const end = cutPoint(rest);
+    pieces.push(rest.slice(0, end));
+    rest = rest.slice(end);
+  }
+  return [...pieces, rest];
+}
+
+/** Where to divide a text that is longer than a part: after a line if one ends nearby, and never inside an emoji. */
 function cutPoint(text: string): number {
   const line = text.lastIndexOf('\n', PART_LIMIT - 1) + 1;
   if (line > PART_LIMIT * 0.9) return line;

@@ -1,8 +1,8 @@
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
+import { logErrors } from './import-log.ts';
 import { excludeDir, forget, previewExclude, setup, status } from './manage.ts';
-import { storeDir } from './paths.ts';
 import { recent, resolveWorkspace, search, type Hit, type Scope } from './search.ts';
 import { requireCard, requireConfig, savedHandoff } from './session.ts';
 import { importAll, type ImportResult } from './store.ts';
@@ -56,8 +56,7 @@ export async function runCli(argv: string[]): Promise<number> {
   try {
     return command(args);
   } catch (e) {
-    const message = messageOf(e);
-    warn(message.startsWith('ckeep: ') ? message : `ckeep: ${message}`);
+    warn(errorLine(e));
     return 1;
   }
 }
@@ -108,19 +107,8 @@ function importQuietly(args: string[]): number {
   return 0;
 }
 
-/** The launcher writes lines of the same form, see main.ts. Before the setup nothing is written. */
-function logErrors(messages: string[]): void {
-  try {
-    if (messages.length === 0 || !existsSync(join(storeDir(), 'config.json'))) return;
-    const now = new Date().toISOString();
-    appendFileSync(join(storeDir(), 'import.log'), messages.map((m) => `${now} ${m}\n`).join(''), { mode: 0o600 });
-  } catch {
-    // The hook must stay silent even if the log cannot be written.
-  }
-}
-
 /** One line for each. */
-function problems({ failed, broken }: ImportResult): string[] {
+export function problems({ failed, broken }: ImportResult): string[] {
   const lines = failed.map(({ path, error }) => oneLine(`${path}: ${error}`));
   return broken ? [...lines, `ckeep: нечитаемых строк в транскриптах: ${broken} / unreadable lines: ${broken}`] : lines;
 }
@@ -297,6 +285,12 @@ function single(positionals: string[], hint: string): string {
 }
 
 const messageOf = (e: unknown): string => oneLine(e instanceof Error ? e.message : String(e));
+/** An error as it is shown to the user or to Claude. */
+export function errorLine(e: unknown): string {
+  const message = messageOf(e);
+  return message.startsWith('ckeep: ') ? message : `ckeep: ${message}`;
+}
+
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /** Stored texts may contain control characters, and a terminal would obey them. */

@@ -167,6 +167,23 @@ test('import --quiet: unreadable lines are reported in the log', () => {
   assert.match(readFileSync(log(), 'utf8'), /unreadable lines: 1\n$/);
 });
 
+test('import --quiet: the log keeps the last 200 lines and does not repeat the last one', () => {
+  setup(app);
+  writeFileSync(join(store(), 'config.json'), '{');
+  const lines = Array.from({ length: 300 }, (_, n) => `2026-12-21T10:00:00.000Z error ${n}\n`);
+  writeFileSync(log(), lines.join(''));
+  assert.deepEqual(run(app, 'import', '--quiet'), silent);
+  const once = readFileSync(log(), 'utf8');
+  assert.ok(once.startsWith(`${lines.slice(101).join('')}20`));
+  assert.match(once, /cannot read settings[^\n]*\n$/);
+  assert.equal(once.split('\n').length, 201);
+  assert.equal(statSync(log()).mode & 0o777, 0o600);
+
+  assert.deepEqual(run(app, 'import', '--quiet'), silent);
+  assert.equal(readFileSync(log(), 'utf8'), once);
+  assert.deepEqual(readdirSync(store()).filter((f) => f.endsWith('.tmp')), []);
+});
+
 test('import --quiet stays silent with broken settings, wrong arguments and an unwritable log', () => {
   setup(app);
   writeFileSync(join(store(), 'config.json'), '{');

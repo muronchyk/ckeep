@@ -6,8 +6,7 @@ process.umask(0o077);
 async function run(argv: string[]): Promise<number> {
   switch (argv[0]) {
     case 'mcp':
-      process.stderr.write('ckeep: команда mcp ещё не готова / mcp is not implemented yet\n');
-      return 1;
+      return (await import('./mcp.ts')).runMcp();
     default:
       return runCli(argv);
   }
