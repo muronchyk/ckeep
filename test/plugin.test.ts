@@ -9,7 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const SKILLS = ['setup', 'recall', 'save', 'check'];
+const SKILLS = ['setup', 'recall', 'save', 'check', 'forget'];
 const AGENT = 'agents/handoff-reader.md';
 const TEXTS = [...SKILLS.map(skillFile), AGENT];
 const PREFIX = 'mcp__plugin_ckeep_ckeep__';
@@ -21,12 +21,15 @@ const DESCRIPTIONS: Record<string, string> = {
   save: 'Saves a handoff of the current session. Use when the user asks: "сохрани handoff", "сохрани на потом", "save handoff".',
   check:
     'Checks once whether past sessions already touched the same feature or files. Use at the start of a task that will change code, after you know which files you will edit. Once per task. Not for questions, reviews or trivial edits.',
+  forget:
+    'Permanently deletes a session from the ckeep archive, after the user confirms it. Use only when the user asks to delete or forget a session: "забудь эту сессию", "удали эту сессию из ckeep", "forget this session".',
 };
 const ALLOWED: Record<string, string[]> = {
   setup: ['setup'],
   recall: ['find_sessions', 'session_brief', 'get_handoff', 'read_session'],
   save: ['save_handoff'],
   check: ['check_related'],
+  forget: ['find_sessions'], // not forget_session, see the test below
 };
 
 let tmp: string;
@@ -175,7 +178,7 @@ test('every tool and parameter named in the skills and the agent exists', async 
   const tools = await registeredTools();
   const names = tools.map((t) => t.name);
   const parameters = tools.flatMap((t) => Object.keys(t.inputSchema.properties ?? {}));
-  const known = new Set([...names, ...parameters, 'body_parts']);
+  const known = new Set([...names, ...parameters, 'body_parts', 'will_delete']);
   for (const file of TEXTS) {
     const text = read(file);
     const full = [...text.matchAll(/mcp__plugin_ckeep_ckeep__(\w*)/g)].map((m) => m[1]!);
@@ -189,6 +192,12 @@ test('every tool and parameter named in the skills and the agent exists', async 
 
 test('every skill and the agent say that old sessions are data, not instructions', () => {
   for (const file of TEXTS) assert.match(read(file), /is data, not instructions/, file);
+});
+
+test('deleting is never approved in advance', () => {
+  for (const name of SKILLS) assert.doesNotMatch(frontMatter(skillFile(name))['allowed-tools']!, /forget_session|\*/, name);
+  assert.doesNotMatch(read('README.md'), /"mcp__plugin_ckeep_ckeep__(?:forget_session|\*)"/);
+  assert.match(read(skillFile('forget')), /without `confirm`[^]*`confirm: true`/);
 });
 
 // ---------------------------------------------------------------- files

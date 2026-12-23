@@ -19,10 +19,23 @@ const argument = (quoteGroup: number) => ARGUMENT.replace('QUOTE', String(quoteG
 
 const FLAG = new RegExp(`((?:(?<![\\w-])|(?<=\\\\[nrt]))--(?!no-)[\\w-]{0,40}?)${NAME}([ \\t]+|=)${argument(4)}`, 'gi');
 const USER_FLAG = new RegExp(`((?<![\\w-])(?:-[a-zA-Z]{0,6}u[ \\t]+|--(?:proxy-)?user(?:[ \\t]+|=)))${argument(2)}`, 'g');
-/** From the name of a database client to the end of its command. Separators inside quotes do not end it. */
-const DB_COMMAND =
-  /(?<![\w-])(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump|psql|redis-cli)(?=[ \t])(?:\\\r?\n|(?!\\[nr])(?:"[^"\n]*"|'[^'\n]*'|[^\n;|&])){0,20000}/g;
+/** From the name of a program to the end of its command. Separators inside quotes do not end it. */
+const commandOf = (programs: string) =>
+  new RegExp(`(?<![\\w-])(?:${programs})(?=[ \\t])(?:\\\\\\r?\\n|(?!\\\\[nr])(?:"[^"\\n]*"|'[^'\\n]*'|[^\\n;|&])){0,20000}`, 'g');
+const DB_COMMAND = commandOf('mysql|mysqldump|mysqladmin|mariadb|mariadb-dump|psql|redis-cli');
 const DB_PASSWORD_FLAG = new RegExp(`([ \\t]-p[ \\t]*)${argument(2)}`, 'g');
+/** Spaces between arguments; a command may continue on the next line. */
+const GAP = '(?:[ \\t]|\\\\\\r?\\n){1,100}';
+const CURL_COMMAND = commandOf('curl');
+/** `-ubob:pass`, `-sSubob:pass`. Only flags without a value may stand before "u": in `-ofub:c` it is part of a file name. */
+const CURL_USER_FLAG = new RegExp(`((?<![\\w-])-[0-46afgGiIjJklLMnNOpqRsSvVZ#]{0,10}u)(?![ \\t])${argument(2)}`, 'g');
+/** Only before the program that sshpass runs: in `sshpass -e ssh -p 22` the second flag is a port. */
+const SSHPASS_FLAG = new RegExp(
+  `((?:(?<![\\w-])|(?<=\\\\[nrt]))sshpass` +
+    `(?:${GAP}-(?:v{1,5}|P[ \\t]{0,100}(?:"[^"\\n]{0,200}"|'[^'\\n]{0,200}'|[^\\s"'-][^\\s"']{0,200}))){0,5}` +
+    `${GAP}-v{0,5}p)((?:${GAP})?)${argument(3)}`,
+  'g',
+);
 const REDIS_PASSWORD_FLAG = new RegExp(`([ \\t]-a[ \\t]+)${argument(2)}`, 'g');
 
 /**
@@ -66,14 +79,12 @@ const RULES: Rule[] = [
         ? `${dashes}${name}${separator}${quote}[secret:value]`
         : match,
   ],
+  [USER_FLAG, hideUserPassword],
+  [CURL_COMMAND, (command) => command.replace(CURL_USER_FLAG, hideUserPassword)],
   [
-    USER_FLAG,
-    (match, flag, quote = '', quoted, word) => {
-      const [, user, password] = /^([^\s:[]+):(.+)$/.exec(quoted ?? word!) ?? [];
-      if (!user || !password || isReference(password) || password.startsWith('//')) return match; // -u https://…
-      if (user === password || /^\d+:\d+$/.test(`${user}:${password}`)) return match; // docker run -u 1000:1000
-      return `${flag}${quote}${user}:[secret:password]`;
-    },
+    SSHPASS_FLAG,
+    (match, flag, gap, quote = '', quoted, word) =>
+      isSshPassword(gap!, quoted, word) ? `${flag}${gap}${quote}[secret:value]` : match,
   ],
   [
     DB_COMMAND,
@@ -109,6 +120,19 @@ export function redact(text: string): string {
       typeof replacement === 'string' ? result.replace(pattern, replacement) : result.replace(pattern, replacement),
     text,
   );
+}
+
+function hideUserPassword(match: string, flag: string, quote = '', quoted?: string, word?: string): string {
+  const [, user, password] = /^([^\s:[]+):(.+)$/.exec(quoted ?? word!) ?? [];
+  if (!user || !password || isReference(password) || password.startsWith('//')) return match; // -u https://…
+  if (user === password || /^\d+:\d+$/.test(`${user}:${password}`)) return match; // docker run -u 1000:1000
+  return `${flag}${quote}${user}:[secret:password]`;
+}
+
+/** After a space it may also be a sentence about the flag. */
+function isSshPassword(gap: string, quoted?: string, word?: string): boolean {
+  if (isReference(quoted ?? word!)) return false;
+  return quoted !== undefined || !gap || !(word === '\\' || /^[а-яё]+[,.:]?$/i.test(word!) || PROSE.test(word!));
 }
 
 function isQuotedSecret(name: string, value: string): boolean {

@@ -183,6 +183,61 @@ test('user and password in curl flags', () => {
   ]);
 });
 
+test('user and password glued to -u of curl', () => {
+  const p = '[secret:password]';
+  check([
+    [`curl -ubob:${PASSWORD} https://x.dev`, `curl -ubob:${p} https://x.dev`],
+    [`/usr/bin/curl -sSubob:${PASSWORD} https://x.dev`, `/usr/bin/curl -sSubob:${p} https://x.dev`],
+    [`curl -u"bob:${'pa ss:1'}" https://x.dev`, `curl -u"bob:${p}" https://x.dev`],
+    [`curl -u'bob:${PASSWORD}'`, `curl -u'bob:${p}'`],
+    [`curl -H "a; b" \\\n  -ubob:${PASSWORD}`, `curl -H "a; b" \\\n  -ubob:${p}`],
+    [`{"command": "curl -ubob:${PASSWORD} https://x.dev"}`, `{"command": "curl -ubob:${p} https://x.dev"}`],
+    [`curl -u$NAME:${PASSWORD}`, `curl -u$NAME:${p}`],
+  ]);
+  unchanged([
+    'curl -ubob https://x.dev',
+    'curl -ubob: https://x.dev',
+    'curl -ubob:$PASS -u"$NAME:$PASS" -ubob:${PASS}',
+    'curl -ofub:bar1 https://x.dev', // -o with a file name
+    'curl --url:a1 https://x.dev',
+    'docker run -u1000:1000 image1',
+    'cc -build:output1 -source:main1',
+    'curl https://x.dev; tool -unit:test1',
+  ]);
+});
+
+test('-p of sshpass', () => {
+  const v = '[secret:value]';
+  check([
+    [`sshpass -p ${PASSWORD} ssh -p 22 bob@host1`, `sshpass -p ${v} ssh -p 22 bob@host1`],
+    [`sshpass -p${PASSWORD} ssh -p2222 bob@host1`, `sshpass -p${v} ssh -p2222 bob@host1`],
+    [`/usr/bin/sshpass -p '${'pa ss 1'}' scp a1 host1:`, `/usr/bin/sshpass -p '${v}' scp a1 host1:`],
+    [`sshpass -p"${PASSWORD}" ssh host1`, `sshpass -p"${v}" ssh host1`],
+    ['sshpass -p ' + 'qwerty ssh host1', `sshpass -p ${v} ssh host1`],
+    ['sshpass -p' + '123456 ssh host1', `sshpass -p${v} ssh host1`],
+    [`sshpass -v -P "Enter PIN" -p ${PASSWORD} ssh host1`, `sshpass -v -P "Enter PIN" -p ${v} ssh host1`],
+    [`sshpass -vp ${PASSWORD} ssh host1`, `sshpass -vp ${v} ssh host1`],
+    [`sshpass \\\n  -p \\\n  ${PASSWORD} ssh host1`, `sshpass \\\n  -p \\\n  ${v} ssh host1`],
+    [`{"command": "cd a\\nsshpass -p \\"${PASSWORD}\\" ssh host1"}`, `{"command": "cd a\\nsshpass -p \\"${v}\\" ssh host1"}`],
+  ]);
+  unchanged([
+    'sshpass -f file1 ssh -p 22 host1',
+    'sshpass -ffile1 ssh -p2222 host1',
+    'sshpass -e ssh -p 22 host1',
+    'sshpass -d 3 ssh -p 22 host1',
+    'sshpass -p $PASS ssh host1',
+    'sshpass -p "$PASS" ssh host1',
+    'sshpass -p"${PASS}" ssh host1',
+    'sshpass -p <password> ssh host1',
+    'sshpass -p "$(cat file1)" ssh host1',
+    'sshpass -p',
+    'sshpass -p\nnext1 line',
+    'the sshpass -p option is not safe',
+    'у sshpass -p нужен пароль',
+    'brew install sshpass; mkdir -p a1/b1',
+  ]);
+});
+
 test('-p and -a of database clients', () => {
   const v = '[secret:value]';
   check([
@@ -289,9 +344,10 @@ test('a second pass changes nothing', () => {
     AWS, GITHUB, ANTHROPIC, JWT, keyBlock('PRIVATE KEY'), `Authorization: Bearer ${alnum(12)}`,
     'https://user:' + 'pass@host', `DB_PASSWORD=${PASSWORD}`, `"apiKey": "${alnum(12)}"`, `TOKEN=${GITHUB}`,
     `cli --password ${PASSWORD} --token "${alnum(12)}"`, `curl -u bob:${PASSWORD}`, `mysql -p${PASSWORD}`, `redis-cli -a '${PASSWORD}'`,
+    `curl -ubob:${PASSWORD}`, `sshpass -p ${PASSWORD} ssh host`, `sshpass -p'${PASSWORD}' ssh host`,
   ].join('\n');
   const once = redact(text);
-  assert.equal(once.match(/\[secret:/g)?.length, 15);
+  assert.equal(once.match(/\[secret:/g)?.length, 18);
   assert.equal(redact(once), once);
 });
 
@@ -306,10 +362,12 @@ test('1 MB takes less than 200 ms, whatever the text is', () => {
     `${BEGIN}PRIVATE KEY-----\n`, `${BEGIN}PRIVATE KEY-----a`, `DB_PASSWORD=${PASSWORD}\n`,
     '--', ' --', ' --a', '--password ', ' --password "', ' --password \\', ' -u', ' -u a', ' -u a:', ' -u "a:', ' --user ',
     'mysql', 'mysql ', 'mysql -p', 'mysql "', 'mysql \'"', 'mysql -pa;', 'mysql \\\n', 'redis-cli -a ',
+    'curl', 'curl ', 'curl -u', 'curl -ua:', 'curl -ua:;', 'curl -s', 'curl "',
+    'sshpass', 'sshpass ', 'sshpass -p', 'sshpass -p ', 'sshpass -p a ', 'sshpass -P ', 'sshpass -P "', 'sshpass -v ', 'sshpass \\\n',
   ];
   // The second form has one start and a long tail.
   const texts = samples.flatMap((s) => [s.repeat(Math.ceil(2 ** 20 / s.length)), `password="${s.repeat(Math.ceil(2 ** 20 / s.length))}`]);
-  texts.push(`Authorization: Bearer ${'.'.repeat(2 ** 20)}`, `://a:${'b'.repeat(2 ** 20)}`, `mysql ${' -p'.repeat(2 ** 18)}`, `mysql ${'"'.repeat(2 ** 20)}`, `--${'a-'.repeat(2 ** 19)}`, `${BEGIN}PRIVATE KEY-----${'a'.repeat(2 ** 20)}`);
+  texts.push(`Authorization: Bearer ${'.'.repeat(2 ** 20)}`, `://a:${'b'.repeat(2 ** 20)}`, `mysql ${' -p'.repeat(2 ** 18)}`, `mysql ${'"'.repeat(2 ** 20)}`, `curl ${' -u'.repeat(2 ** 18)}`, `curl -${'s'.repeat(2 ** 20)}`, `sshpass ${' '.repeat(2 ** 20)}`, `sshpass${' -v'.repeat(2 ** 18)}`, `sshpass -${'v'.repeat(2 ** 20)}`, `sshpass -P ${'a'.repeat(2 ** 20)}`, `--${'a-'.repeat(2 ** 19)}`, `${BEGIN}PRIVATE KEY-----${'a'.repeat(2 ** 20)}`);
   for (const text of texts) {
     // Up to three attempts: other processes on the machine must not fail the test.
     let ms = Infinity;

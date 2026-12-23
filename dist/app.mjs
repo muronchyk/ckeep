@@ -199,6 +199,16 @@ function redact(text) {
     text
   );
 }
+function hideUserPassword(match, flag, quote = "", quoted, word) {
+  const [, user, password] = /^([^\s:[]+):(.+)$/.exec(quoted ?? word) ?? [];
+  if (!user || !password || isReference(password) || password.startsWith("//")) return match;
+  if (user === password || /^\d+:\d+$/.test(`${user}:${password}`)) return match;
+  return `${flag}${quote}${user}:[secret:password]`;
+}
+function isSshPassword(gap, quoted, word) {
+  if (isReference(quoted ?? word)) return false;
+  return quoted !== void 0 || !gap || !(word === "\\" || /^[а-яё]+[,.:]?$/i.test(word) || PROSE.test(word));
+}
 function isQuotedSecret(name, value) {
   if (isReference(value) || isTooPlain(name, value) || TYPE_OR_LABEL.test(value)) return false;
   if (/\s/.test(value)) return /\d/.test(value) && !value.includes("[secret:");
@@ -235,7 +245,7 @@ function isTooPlain(name, value) {
   if (/pwd$/i.test(name) && value.startsWith("/")) return true;
   return /^[\d.,:_-]+$/.test(value) && (!/pass|pwd|пароль/i.test(name) || value.length < 4);
 }
-var NAME, ASSIGN, QUOTED, ENV, BARE, ARGUMENT, argument, FLAG, USER_FLAG, DB_COMMAND, DB_PASSWORD_FLAG, REDIS_PASSWORD_FLAG, RULES, PROSE, TYPE_OR_LABEL, isToken;
+var NAME, ASSIGN, QUOTED, ENV, BARE, ARGUMENT, argument, FLAG, USER_FLAG, commandOf, DB_COMMAND, DB_PASSWORD_FLAG, GAP, CURL_COMMAND, CURL_USER_FLAG, SSHPASS_FLAG, REDIS_PASSWORD_FLAG, RULES, PROSE, TYPE_OR_LABEL, isToken;
 var init_redact = __esm({
   "src/text/redact.ts"() {
     "use strict";
@@ -248,8 +258,16 @@ var init_redact = __esm({
     argument = (quoteGroup) => ARGUMENT.replace("QUOTE", String(quoteGroup));
     FLAG = new RegExp(`((?:(?<![\\w-])|(?<=\\\\[nrt]))--(?!no-)[\\w-]{0,40}?)${NAME}([ \\t]+|=)${argument(4)}`, "gi");
     USER_FLAG = new RegExp(`((?<![\\w-])(?:-[a-zA-Z]{0,6}u[ \\t]+|--(?:proxy-)?user(?:[ \\t]+|=)))${argument(2)}`, "g");
-    DB_COMMAND = /(?<![\w-])(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump|psql|redis-cli)(?=[ \t])(?:\\\r?\n|(?!\\[nr])(?:"[^"\n]*"|'[^'\n]*'|[^\n;|&])){0,20000}/g;
+    commandOf = (programs) => new RegExp(`(?<![\\w-])(?:${programs})(?=[ \\t])(?:\\\\\\r?\\n|(?!\\\\[nr])(?:"[^"\\n]*"|'[^'\\n]*'|[^\\n;|&])){0,20000}`, "g");
+    DB_COMMAND = commandOf("mysql|mysqldump|mysqladmin|mariadb|mariadb-dump|psql|redis-cli");
     DB_PASSWORD_FLAG = new RegExp(`([ \\t]-p[ \\t]*)${argument(2)}`, "g");
+    GAP = "(?:[ \\t]|\\\\\\r?\\n){1,100}";
+    CURL_COMMAND = commandOf("curl");
+    CURL_USER_FLAG = new RegExp(`((?<![\\w-])-[0-46afgGiIjJklLMnNOpqRsSvVZ#]{0,10}u)(?![ \\t])${argument(2)}`, "g");
+    SSHPASS_FLAG = new RegExp(
+      `((?:(?<![\\w-])|(?<=\\\\[nrt]))sshpass(?:${GAP}-(?:v{1,5}|P[ \\t]{0,100}(?:"[^"\\n]{0,200}"|'[^'\\n]{0,200}'|[^\\s"'-][^\\s"']{0,200}))){0,5}${GAP}-v{0,5}p)((?:${GAP})?)${argument(3)}`,
+      "g"
+    );
     REDIS_PASSWORD_FLAG = new RegExp(`([ \\t]-a[ \\t]+)${argument(2)}`, "g");
     RULES = [
       [
@@ -285,14 +303,11 @@ var init_redact = __esm({
         FLAG,
         (match, dashes, name, separator, quote = "", quoted, word) => isFlagSecret(name, separator, quoted, word) ? `${dashes}${name}${separator}${quote}[secret:value]` : match
       ],
+      [USER_FLAG, hideUserPassword],
+      [CURL_COMMAND, (command) => command.replace(CURL_USER_FLAG, hideUserPassword)],
       [
-        USER_FLAG,
-        (match, flag, quote = "", quoted, word) => {
-          const [, user, password] = /^([^\s:[]+):(.+)$/.exec(quoted ?? word) ?? [];
-          if (!user || !password || isReference(password) || password.startsWith("//")) return match;
-          if (user === password || /^\d+:\d+$/.test(`${user}:${password}`)) return match;
-          return `${flag}${quote}${user}:[secret:password]`;
-        }
+        SSHPASS_FLAG,
+        (match, flag, gap, quote = "", quoted, word) => isSshPassword(gap, quoted, word) ? `${flag}${gap}${quote}[secret:value]` : match
       ],
       [
         DB_COMMAND,
