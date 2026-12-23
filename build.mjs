@@ -1,6 +1,10 @@
 import { chmodSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+
+// Another folder is used by the test that compares dist/ with a fresh build.
+const out = resolve(process.argv[2] ?? fileURLToPath(new URL('dist', import.meta.url)));
 
 const common = {
   absWorkingDir: fileURLToPath(new URL('.', import.meta.url)),
@@ -14,9 +18,9 @@ const common = {
 await build({
   ...common,
   entryPoints: ['src/main.ts'],
-  outfile: 'dist/ckeep.mjs',
+  outfile: join(out, 'ckeep.mjs'),
   target: 'node14',
   external: ['./app.mjs'],
 });
-await build({ ...common, entryPoints: ['src/app.ts'], outfile: 'dist/app.mjs', target: 'node20' });
-chmodSync(new URL('dist/ckeep.mjs', import.meta.url), 0o755);
+await build({ ...common, entryPoints: ['src/app.ts'], outfile: join(out, 'app.mjs'), target: 'node20' });
+chmodSync(join(out, 'ckeep.mjs'), 0o755);

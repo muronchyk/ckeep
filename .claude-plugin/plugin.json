@@ -1,0 +1,5 @@
+{
+  "name": "ckeep",
+  "version": "0.1.0",
+  "description": "Keeps a local Markdown archive of your Claude Code sessions and brings past work into the current one on request."
+}

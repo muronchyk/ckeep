@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --no-warnings \"${CLAUDE_PLUGIN_ROOT}/dist/ckeep.mjs\" import --quiet",
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}
