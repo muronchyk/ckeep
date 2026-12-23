@@ -122,6 +122,107 @@ test('name and value: the name stays', () => {
   ]);
 });
 
+test('command-line flags', () => {
+  const v = '[secret:value]';
+  const token = alnum(12);
+  const flags = ['password', 'token', 'api-key', 'api_key', 'secret', 'access-token', 'auth-token', 'client-secret', 'db-password', 'PassWord'];
+  check(flags.flatMap((flag): [string, string][] => [
+    [`cli --${flag} ${PASSWORD} --verbose`, `cli --${flag} ${v} --verbose`],
+    [`cli --${flag}=${PASSWORD} --verbose`, `cli --${flag}=${v} --verbose`],
+    [`cli --${flag} "${token}" run`, `cli --${flag} "${v}" run`],
+    [`cli --${flag}='${token}'`, `cli --${flag}='${v}'`],
+  ]));
+  check([
+    ['cli --password ' + 'qwerty', `cli --password ${v}`],
+    ['cli --password ' + '123456', `cli --password ${v}`],
+    ['cli --password "' + 'correct horse"', `cli --password "${v}"`],
+    [`(cli --token ${token}); cli --secret ${token}|cat`, `(cli --token ${v}); cli --secret ${v}|cat`],
+    [`cli --token \\\n  --password ${token} \\\n  run`, `cli --token \\\n  --password ${v} \\\n  run`],
+    [`{"command": "cli --password ${token}\\ncli --token \\"${token}\\""}`, `{"command": "cli --password ${v}\\ncli --token \\"${v}\\""}`],
+    [`cli --token ${GITHUB}`, 'cli --token [secret:github]'],
+  ]);
+  unchanged([
+    'cli --password-file ./x1',
+    'cli --token-file /run/token1',
+    'docker login --password-stdin',
+    'psql --no-password mydb1',
+    'cli --password',
+    'cli --password\nnext1 line',
+    'cli --password --user bob',
+    'cli --password | cat',
+    'cli --password $VAR --token ${VAR} --secret "$VAR" --api-key="${VAR}"',
+    'cli --password=$VAR --token=${VAR} --secret="$VAR"',
+    'cli --password "$1" --token $(cat file) --secret "$(cat file)"',
+    'cli --token <token> --password [password]',
+    'docker build --secret id=npm1,src=.npmrc .',
+    'cli --max-tokens 4096 --max-token 4096',
+    'the --token flag is required, use --password to log in',
+    'флаг --password и --token нужны',
+  ]);
+});
+
+test('user and password in curl flags', () => {
+  const p = '[secret:password]';
+  check([
+    [`curl -u bob:${PASSWORD} https://x.dev`, `curl -u bob:${p} https://x.dev`],
+    [`curl --user bob:${PASSWORD} https://x.dev`, `curl --user bob:${p} https://x.dev`],
+    [`curl --user=bob:${PASSWORD}`, `curl --user=bob:${p}`],
+    ['curl -su "bob:' + 'pa ss:1" https://x.dev', `curl -su "bob:${p}" https://x.dev`],
+    ["curl -u 'bob:" + "qwerty'", `curl -u 'bob:${p}'`],
+    [`curl -u $NAME:${PASSWORD}`, `curl -u $NAME:${p}`],
+    [`curl -u ${GITHUB}:x-oauth-basic`, 'curl -u [secret:github]:x-oauth-basic'],
+  ]);
+  unchanged([
+    'mysql --user root',
+    'curl -u bob https://x.dev',
+    'curl -u bob: https://x.dev',
+    'curl -u "$NAME:$PASS" -u bob:${PASS}',
+    'docker run -u 1000:1000 --user node:node image',
+    'sqlmap -u https://x.dev/?id=1',
+    'git push -u origin main:main',
+  ]);
+});
+
+test('-p and -a of database clients', () => {
+  const v = '[secret:value]';
+  check([
+    [`mysql -u root -p${PASSWORD} app`, `mysql -u root -p${v} app`],
+    [`mysql -u root -p ${PASSWORD}`, `mysql -u root -p ${v}`],
+    ['mysqldump -p' + '123456 app > a.sql', `mysqldump -p${v} app > a.sql`],
+    [`/usr/bin/mariadb -p'${PASSWORD}' -e "select 1; select 2"`, `/usr/bin/mariadb -p'${v}' -e "select 1; select 2"`],
+    [`mysql -e "select 1; select 2" -p"${PASSWORD}"`, `mysql -e "select 1; select 2" -p"${v}"`],
+    [`mysql -h db \\\n  -p${PASSWORD}`, `mysql -h db \\\n  -p${v}`],
+    [`psql -p ${PASSWORD}`, `psql -p ${v}`],
+    [`redis-cli -h db -a ${PASSWORD} ping`, `redis-cli -h db -a ${v} ping`],
+    [`mysql -p${PASSWORD} && mkdir -p a1/b1`, `mysql -p${v} && mkdir -p a1/b1`],
+  ]);
+  unchanged([
+    'serve -p 8080',
+    'ssh -p 22 host',
+    'mkdir -p a/b',
+    'claude -p "hello"',
+    'claude -p "hello mysql"',
+    'mysql -u root -p',
+    'mysql -u root -p < dump1.sql',
+    'mysql -u root -p -h db1',
+    'mysql -p$PASS -p"$PASS" -p${PASS}',
+    'mysql --port 3306 --protocol tcp',
+    'psql -p 5432 -h db1; psql -p5432',
+    'docker run --name mysql -p 3306:3306 mysql:8',
+    'mysql --version\nmkdir -p a1/b1',
+    'grep -a pattern1 file',
+  ]);
+});
+
+test('variables in shell commands', () => {
+  check([
+    ['export DB_PASSWORD=' + 'qwerty', 'export DB_PASSWORD=[secret:value]'],
+    [`API_TOKEN=${alnum(12)} npm run deploy`, 'API_TOKEN=[secret:value] npm run deploy'],
+    [`export API_TOKEN='${alnum(12)}'; run`, "export API_TOKEN='[secret:value]'; run"],
+    [`{"command": "bash -c \\"DB_PASSWORD=${PASSWORD}\\""}`, '{"command": "bash -c \\"DB_PASSWORD=[secret:value]\\""}'],
+  ]);
+});
+
 test('ordinary code and prose do not change', () => {
   unchanged([
     '',
@@ -187,9 +288,10 @@ test('a second pass changes nothing', () => {
   const text = [
     AWS, GITHUB, ANTHROPIC, JWT, keyBlock('PRIVATE KEY'), `Authorization: Bearer ${alnum(12)}`,
     'https://user:' + 'pass@host', `DB_PASSWORD=${PASSWORD}`, `"apiKey": "${alnum(12)}"`, `TOKEN=${GITHUB}`,
+    `cli --password ${PASSWORD} --token "${alnum(12)}"`, `curl -u bob:${PASSWORD}`, `mysql -p${PASSWORD}`, `redis-cli -a '${PASSWORD}'`,
   ].join('\n');
   const once = redact(text);
-  assert.equal(once.match(/\[secret:/g)?.length, 10);
+  assert.equal(once.match(/\[secret:/g)?.length, 15);
   assert.equal(redact(once), once);
 });
 
@@ -202,10 +304,12 @@ test('1 MB takes less than 200 ms, whatever the text is', () => {
     '://', '://a:', '://a:b', 'Bearer ', 'Authorization: ', 'Authorization: Bearer a.',
     'password', 'password=', 'password="', 'password="a\\', "token='a token=\"b token=`c ", 'token: string ', 'secret_',
     `${BEGIN}PRIVATE KEY-----\n`, `${BEGIN}PRIVATE KEY-----a`, `DB_PASSWORD=${PASSWORD}\n`,
+    '--', ' --', ' --a', '--password ', ' --password "', ' --password \\', ' -u', ' -u a', ' -u a:', ' -u "a:', ' --user ',
+    'mysql', 'mysql ', 'mysql -p', 'mysql "', 'mysql \'"', 'mysql -pa;', 'mysql \\\n', 'redis-cli -a ',
   ];
   // The second form has one start and a long tail.
   const texts = samples.flatMap((s) => [s.repeat(Math.ceil(2 ** 20 / s.length)), `password="${s.repeat(Math.ceil(2 ** 20 / s.length))}`]);
-  texts.push(`Authorization: Bearer ${'.'.repeat(2 ** 20)}`, `://a:${'b'.repeat(2 ** 20)}`, `${BEGIN}PRIVATE KEY-----${'a'.repeat(2 ** 20)}`);
+  texts.push(`Authorization: Bearer ${'.'.repeat(2 ** 20)}`, `://a:${'b'.repeat(2 ** 20)}`, `mysql ${' -p'.repeat(2 ** 18)}`, `mysql ${'"'.repeat(2 ** 20)}`, `--${'a-'.repeat(2 ** 19)}`, `${BEGIN}PRIVATE KEY-----${'a'.repeat(2 ** 20)}`);
   for (const text of texts) {
     // Up to three attempts: other processes on the machine must not fail the test.
     let ms = Infinity;

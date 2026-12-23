@@ -9,8 +9,21 @@ const NAME =
 const ASSIGN = '((?:\\\\{0,3}["\'`]\\]?)?(?:[ \\t]*:[ \\t]*string(?=[ \\t]*=))?[ \\t]*(?::=|[:=])[ \\t]*)';
 
 const QUOTED = new RegExp(`${NAME}${ASSIGN}(\\\\{0,3}["'\`])((?:(?!\\3)(?:\\\\.|[^\\\\\\n])){1,20000})`, 'gi');
-const ENV = new RegExp(`${NAME}(=)((?:(?!\\\\[nrt])[^\\s"'\`]){1,20000})`, 'gi');
+const ENV = new RegExp(`${NAME}(=)((?:(?!\\\\[nrt"'])[^\\s"'\`]){1,20000})`, 'gi');
 const BARE = new RegExp(`${NAME}${ASSIGN}([^\\s"'\`&,;|(){}[\\]<>\\\\]{1,20000})([([]?)`, 'gi');
+
+/** An argument in a shell command: either a quote and the text after it, or a word. */
+const ARGUMENT =
+  '(?:(\\\\{0,3}["\'])((?:(?!\\QUOTE)(?:\\\\.|[^\\\\\\n])){1,20000})|((?:(?!\\\\[nrt"\'])[^\\s"\'`;|&<>()]){1,20000}))';
+const argument = (quoteGroup: number) => ARGUMENT.replace('QUOTE', String(quoteGroup));
+
+const FLAG = new RegExp(`((?:(?<![\\w-])|(?<=\\\\[nrt]))--(?!no-)[\\w-]{0,40}?)${NAME}([ \\t]+|=)${argument(4)}`, 'gi');
+const USER_FLAG = new RegExp(`((?<![\\w-])(?:-[a-zA-Z]{0,6}u[ \\t]+|--(?:proxy-)?user(?:[ \\t]+|=)))${argument(2)}`, 'g');
+/** From the name of a database client to the end of its command. Separators inside quotes do not end it. */
+const DB_COMMAND =
+  /(?<![\w-])(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump|psql|redis-cli)(?=[ \t])(?:\\\r?\n|(?!\\[nr])(?:"[^"\n]*"|'[^'\n]*'|[^\n;|&])){0,20000}/g;
+const DB_PASSWORD_FLAG = new RegExp(`([ \\t]-p[ \\t]*)${argument(2)}`, 'g');
+const REDIS_PASSWORD_FLAG = new RegExp(`([ \\t]-a[ \\t]+)${argument(2)}`, 'g');
 
 /**
  * Specific formats go first, the general "name = value" goes last.
@@ -47,6 +60,31 @@ const RULES: Rule[] = [
     '$1[secret:password]',
   ],
   [
+    FLAG,
+    (match, dashes, name, separator, quote = '', quoted, word) =>
+      isFlagSecret(name!, separator!, quoted, word)
+        ? `${dashes}${name}${separator}${quote}[secret:value]`
+        : match,
+  ],
+  [
+    USER_FLAG,
+    (match, flag, quote = '', quoted, word) => {
+      const [, user, password] = /^([^\s:[]+):(.+)$/.exec(quoted ?? word!) ?? [];
+      if (!user || !password || isReference(password) || password.startsWith('//')) return match; // -u https://…
+      if (user === password || /^\d+:\d+$/.test(`${user}:${password}`)) return match; // docker run -u 1000:1000
+      return `${flag}${quote}${user}:[secret:password]`;
+    },
+  ],
+  [
+    DB_COMMAND,
+    (command) =>
+      command.replace(
+        command.startsWith('redis-cli') ? REDIS_PASSWORD_FLAG : DB_PASSWORD_FLAG,
+        (match: string, flag: string, quote = '', quoted?: string, word?: string) =>
+          isDbSecret(command, flag, quoted ?? word!) ? `${flag}${quote}[secret:value]` : match,
+      ),
+  ],
+  [
     QUOTED,
     (match, name, assign, quote, value) =>
       (assign === '=' && isEnvSecret(name!, value!)) || isQuotedSecret(name!, value!)
@@ -80,6 +118,25 @@ function isQuotedSecret(name: string, value: string): boolean {
   return !(isToken(name) && /^[^A-Za-z0-9]*$|^[A-Za-z_-]{1,15}$/.test(value)); // token = 'comma'
 }
 
+function isFlagSecret(name: string, separator: string, quoted?: string, word?: string): boolean {
+  const value = quoted ?? word!;
+  if (isReference(value) || isTooPlain(name, value)) return false;
+  if (quoted !== undefined || separator === '=') return true;
+  // Another flag, the end of a line, usage text, `docker build --secret id=…`, or a sentence about the flag
+  return !/^(?:[-\\[#]|id=)/.test(value) && !/^[а-яё]+[,.:]?$/i.test(value) && !PROSE.test(value);
+}
+
+const PROSE =
+  /^(?:a|an|and|are|argument|as|but|by|can|does|flag|flags|for|from|has|if|in|instead|is|must|on|option|options|or|parameter|should|string|that|the|to|value|was|when|which|will|with|you|your)[,.:]?$/i;
+
+function isDbSecret(command: string, flag: string, value: string): boolean {
+  if (isReference(value) || /\s/.test(value)) return false;
+  const separate = /[ \t]$/.test(flag);
+  if (separate && /^[-\\]/.test(value)) return false; // another flag or the end of a line
+  // A port: "psql -p5432", "docker run --name mysql -p 3306:3306"
+  return !(/^\d{1,5}(?::\d{1,5})*$/.test(value) && (command.startsWith('psql') || (separate && / -p/.test(flag))));
+}
+
 /** NAME=value without spaces is a .env file or a shell, so any text is a value and not a variable. */
 function isEnvSecret(name: string, value: string): boolean {
   if (name !== name.toUpperCase()) return false;
@@ -100,7 +157,7 @@ const TYPE_OR_LABEL = /^(?:string|number|text|password|passwd|secret|token|api[_
 /** Not the secret itself but where it comes from: a variable, a placeholder, a file, a link, or an existing mark. */
 function isReference(value: string): boolean {
   return (
-    /^(?:\$[{(]|\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+)$|<|\{|%[sdv]$|\[secret:|[=>])/.test(value) ||
+    /^(?:\$[{(]|\$(?:[A-Z_][A-Z0-9_]*|[a-z_]+|\d|)$|<|\{|%[sdv]$|\[secret:|[=>])/.test(value) ||
     /^(?:true|false|null|undefined|none)$/i.test(value) ||
     /^(?:https?:\/\/|~\/|\.{1,2}\/|\/(?:Users|home|etc|var|tmp|opt|usr|run|private)\/)/.test(value)
   );
