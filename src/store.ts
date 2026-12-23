@@ -51,7 +51,7 @@ export interface ImportResult {
 type Outcome = 'imported' | 'unchanged' | 'excluded' | 'empty';
 
 /** What is remembered about a transcript in state.json. */
-interface Entry {
+export interface Entry {
   /** Relative to the store; null if the session has no card. */
   card: string | null;
   size: number;
@@ -88,8 +88,8 @@ const REPORTS = 2;
 const LAST_MESSAGES = 6;
 
 const stateFile = () => join(storeDir(), 'state.json');
-const logPath = (card: string) => card.replace(/\.md$/, '.log.md');
-const handoffPath = (card: string) => card.replace(/\.md$/, '.handoff.md');
+export const logPath = (card: string) => card.replace(/\.md$/, '.log.md');
+export const handoffPath = (card: string) => card.replace(/\.md$/, '.handoff.md');
 
 // ---------------------------------------------------------------- import
 
@@ -126,7 +126,7 @@ export function importAll(): ImportResult {
     });
   }
   if (JSON.stringify([...state]) !== before) {
-    attempt(stateFile(), () => writeFileAtomic(stateFile(), `${JSON.stringify(Object.fromEntries(state), null, 1)}\n`));
+    attempt(stateFile(), () => saveState(state));
   }
   result.newWorkspaces = [...run.newWorkspaces];
   return result;
@@ -319,7 +319,8 @@ function readSession(path: string): Session {
 /** The time becomes a part of a file name and of a heading, so anything unusual is dropped. */
 const validTime = (ts: string): string => (/^\d{4}-\d\d-\d\d[\w:.+-]*$/.test(ts) ? ts : '');
 
-function cut(text: string, max: number): string {
+/** `max` is at least 1. */
+export function cut(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1).replace(/[\ud800-\udbff]$/, '')}…`; // no halves of emoji
 }
 
@@ -350,7 +351,7 @@ function lostCard(run: Run, id: string): string[] {
  * A name in the workspace that does not belong to another session. Transcripts are always processed in the same order,
  * so two imports at once choose the same names.
  */
-function freeCard({ id, workspace, started }: Pick<Card, 'id' | 'workspace' | 'started'>, moved?: string): string {
+export function freeCard({ id, workspace, started }: Pick<Card, 'id' | 'workspace' | 'started'>, moved?: string): string {
   const date = started.slice(0, 10);
   const names = [...(moved ? [basename(moved)] : []), `${date}-${id.slice(0, 8)}.md`];
   const isFree = (card: string) => !existsSync(card) || readCard(card)?.id === id;
@@ -359,7 +360,7 @@ function freeCard({ id, workspace, started }: Pick<Card, 'id' | 'workspace' | 's
 }
 
 /** Moves the handoff to the new place and deletes the old card and log. Another import may be doing the same. */
-function moveAway(old: string, card: string): void {
+export function moveAway(old: string, card: string): void {
   const [from, to] = [handoffPath(old), handoffPath(card)];
   if (modified(from) > modified(to)) {
     try {
@@ -403,8 +404,27 @@ function renderCard(meta: Omit<Card, 'path' | 'hasHandoff'>, messages: LogMessag
     ...sectionText('Отчёты агентов', of('agent_report').slice(-REPORTS).map((m) => dated(m, LIMITS.report))),
     ...sectionText('Последние сообщения', of('human', 'assistant').slice(-LAST_MESSAGES).map((m) => dated(m, LIMITS.message))),
   ];
+  return `${renderHead(head)}${sections.join('\n\n')}\n`;
+}
+
+/** The block between the `---` lines, with both of them. */
+export function renderHead(head: object): string {
   const lines = Object.entries(head).map(([key, value]) => `${key}: ${yamlValue(value)}`);
-  return `---\n${lines.join('\n')}\n---\n${sections.join('\n\n')}\n`;
+  return `---\n${lines.join('\n')}\n---\n`;
+}
+
+/** Takes the lines of the block without the `---`. Null if a value is not JSON. */
+export function parseHead(head: string): Record<string, unknown> | null {
+  const data: Record<string, unknown> = {};
+  try {
+    for (const line of head.split('\n')) {
+      const colon = line.indexOf(': ');
+      if (colon > 0) data[line.slice(0, colon)] = JSON.parse(line.slice(colon + 2));
+    }
+  } catch {
+    return null;
+  }
+  return data;
 }
 
 /** JSON is valid YAML, except for a few characters that YAML treats as line breaks or forbids. */
@@ -416,21 +436,23 @@ const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 // ---------------------------------------------------------------- log format
 
 const HEADER = /^### #(\d+) \[(\w+)\](?: (\S+))?$/;
-const FILES = '[files] ';
+export const FILES = '[files] ';
 const COMMANDS = '[commands] ';
 /** Stands for a line break inside a command: in the log a command takes one line. */
 const BREAK = ' ⏎ ';
 
 function renderLog(title: string, messages: LogMessage[]): string {
-  const blocks = messages.map((m) =>
-    [
-      `### #${m.n} [${m.role}] ${m.ts}`.trimEnd(),
-      m.text.replace(/^(?=\\*(?:### #|\[files\] |\[commands\] ))/gm, '\\'),
-      ...m.files.map((f) => FILES + f.replaceAll('\n', BREAK)),
-      ...m.commands.map((c) => COMMANDS + c.replaceAll('\n', BREAK)),
-    ].join('\n'),
-  );
-  return `${[`# ${oneLine(title)}`, ...blocks].join('\n\n')}\n`;
+  return `${[`# ${oneLine(title)}`, ...messages.map(renderMessage)].join('\n\n')}\n`;
+}
+
+/** A message as it stands in the log, without a line break at the end. */
+export function renderMessage(m: LogMessage): string {
+  return [
+    `### #${m.n} [${m.role}] ${m.ts}`.trimEnd(),
+    m.text.replace(/^(?=\\*(?:### #|\[files\] |\[commands\] ))/gm, '\\'),
+    ...m.files.map((f) => FILES + f.replaceAll('\n', BREAK)),
+    ...m.commands.map((c) => COMMANDS + c.replaceAll('\n', BREAK)),
+  ].join('\n');
 }
 
 /** The whole conversation, in order. Empty if the log file is gone. */
@@ -513,15 +535,8 @@ function cardsById(): Map<string, string[]> {
 function readCard(path: string): Card | null {
   const head = readHead(path);
   if (head === null) return null;
-  const data: Record<string, unknown> = {};
-  try {
-    for (const line of head.split('\n')) {
-      const colon = line.indexOf(': ');
-      if (colon > 0) data[line.slice(0, colon)] = JSON.parse(line.slice(colon + 2));
-    }
-  } catch {
-    return null;
-  }
+  const data = parseHead(head);
+  if (!data) return null;
   const str = (key: string) => (typeof data[key] === 'string' ? data[key] : '');
   if (!str('id')) return null;
   const source = data.title_source;
@@ -570,13 +585,17 @@ function readHead(path: string): string | null {
 // ---------------------------------------------------------------- state and small helpers
 
 /** The state is a cache: a missing or broken file only means that everything is imported again. */
-function loadState(): Map<string, Entry> {
+export function loadState(): Map<string, Entry> {
   try {
     const data: unknown = JSON.parse(readFileSync(stateFile(), 'utf8'));
     return new Map(Object.entries(data as Record<string, Entry>).filter(([, entry]) => isEntry(entry)));
   } catch {
     return new Map();
   }
+}
+
+export function saveState(state: Map<string, Entry>): void {
+  writeFileAtomic(stateFile(), `${JSON.stringify(Object.fromEntries(state), null, 1)}\n`);
 }
 
 const isEntry = (e: Partial<Entry> | null): boolean =>

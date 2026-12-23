@@ -63,12 +63,12 @@ function isInside(root: string, path: string): boolean {
 }
 
 /** The home folder and everything above it match only exactly, otherwise they would capture every project. */
-function covers(root: string, path: string): boolean {
+export function covers(root: string, path: string): boolean {
   return isInside(root, homedir()) ? relative(root, path) === '' : isInside(root, path);
 }
 
 /** The nearest folder with .git. The home folder and its parents do not count: dotfiles are often kept in git. */
-function gitRoot(path: string): string | null {
+export function gitRoot(path: string): string | null {
   return ancestors(path).find((dir) => !isInside(dir, homedir()) && existsSync(join(dir, '.git'))) ?? null;
 }
 
