@@ -4,7 +4,7 @@ import { loadConfig, saveConfig, writeFileAtomic, type Config } from './config.t
 import { mainPath, storeDir } from './paths.ts';
 import { requireCard, requireConfig } from './session.ts';
 import {
-  FILES, freeCard, handoffPath, importAll, listCards, loadState, logPath, moveAway, parseHead, renderHead, saveState,
+  FILES, freeCard, handoffPath, importAll, listCards, loadState, logPath, moveAway, parseHead, renderHead, saveState, transcriptIds,
   type Card, type Entry, type ImportResult,
 } from './store.ts';
 import { redact } from './text/redact.ts';
@@ -93,16 +93,24 @@ export function excludeDir(dir: string): number {
   const root = resolve(dir);
   if (!config.exclude.includes(root)) config.exclude.push(root);
   saveConfig(config);
+  return remove(cardsUnder(config, root));
+}
 
+/** What `excludeDir` would delete. `lost`: sessions whose transcript is gone, so they could never be imported again. */
+export function previewExclude(dir: string): { sessions: number; lost: number } {
+  const ids = [...new Set(cardsUnder(requireConfig(), resolve(dir)).map((c) => c.id))];
+  const sources = transcriptIds();
+  return { sessions: ids.length, lost: ids.filter((id) => !sources.has(id)).length };
+}
+
+function cardsUnder(config: Config, root: string): Card[] {
   const state = loadState();
-  return remove(
-    listCards().filter((card) => {
-      const entry = state.get(card.id);
-      const workspaceRoot = rootOf(config, card, entry);
-      const folders = [entry?.cwd, entry?.dir, workspaceRoot && resolve(workspaceRoot, card.cwd)];
-      return folders.some((folder) => folder && relPath(root, folder) !== folder);
-    }),
-  );
+  return listCards().filter((card) => {
+    const entry = state.get(card.id);
+    const workspaceRoot = rootOf(config, card, entry);
+    const folders = [entry?.cwd, entry?.dir, workspaceRoot && resolve(workspaceRoot, card.cwd)];
+    return folders.some((folder) => folder && relPath(root, folder) !== folder);
+  });
 }
 
 /** Returns the number of sessions. The card goes last: while it is there, an interrupted deletion can be repeated. */

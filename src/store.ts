@@ -154,6 +154,18 @@ function transcripts(attempt: (path: string, action: () => void) => void): Map<s
   return found;
 }
 
+/** The sessions that can still be imported. A folder that cannot be read counts as missing. */
+export function transcriptIds(): Set<string> {
+  const found = transcripts((_path, action) => {
+    try {
+      action();
+    } catch {
+      // the import reports it
+    }
+  });
+  return new Set(found.keys());
+}
+
 function importSession(run: Run, id: string, path: string): { outcome: Outcome; broken: number } {
   if (run.config.forgotten.includes(id)) {
     run.state.delete(id);
