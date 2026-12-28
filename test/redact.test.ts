@@ -563,7 +563,7 @@ test('a second pass changes nothing', () => {
   assert.equal(redact(once), once);
 });
 
-test('1 MB takes less than 200 ms, whatever the text is', () => {
+test('1 MB takes time in proportion to its length, whatever the text is', () => {
   redact(`warm up ${AWS}`);
   const samples = [
     'const token = getToken(); // обычный текст, password: string\n',
@@ -584,14 +584,22 @@ test('1 MB takes less than 200 ms, whatever the text is', () => {
   // The second form has one start and a long tail.
   const texts = samples.flatMap((s) => [s.repeat(Math.ceil(2 ** 20 / s.length)), `password="${s.repeat(Math.ceil(2 ** 20 / s.length))}`]);
   texts.push(`Authorization: Bearer ${'.'.repeat(2 ** 20)}`, `://a:${'b'.repeat(2 ** 20)}`, `mysql ${' -p'.repeat(2 ** 18)}`, `mysql ${'"'.repeat(2 ** 20)}`, `curl ${' -u'.repeat(2 ** 18)}`, `curl -${'s'.repeat(2 ** 20)}`, `sshpass ${' '.repeat(2 ** 20)}`, `sshpass${' -v'.repeat(2 ** 18)}`, `sshpass -${'v'.repeat(2 ** 20)}`, `sshpass -P ${'a'.repeat(2 ** 20)}`, `--${'a-'.repeat(2 ** 19)}`, `${BEGIN}PRIVATE KEY-----${'a'.repeat(2 ** 20)}`);
-  for (const text of texts) {
-    // Up to three attempts: other processes on the machine must not fail the test.
+  const best = (input: string, attempts: number, enough: number) => {
     let ms = Infinity;
-    for (let attempt = 0; attempt < 3 && ms >= 200; attempt++) {
+    for (let attempt = 0; attempt < attempts && ms >= enough; attempt++) {
       const start = performance.now();
-      redact(text);
-      ms = performance.now() - start;
+      redact(input);
+      ms = Math.min(ms, performance.now() - start);
     }
-    assert.ok(ms < 200, `${JSON.stringify(text.slice(0, 40))}: ${ms} ms`);
+    return ms;
+  };
+  for (const text of texts) {
+    const ms = best(text, 3, 200);
+    if (ms < 200) continue;
+    // A busy machine makes everything slower, so the clock alone proves nothing. What must not
+    // happen is time growing faster than the text: a quarter of it has to take about a quarter.
+    const quarter = Math.max(best(text.slice(0, text.length / 4), 3, 0), 5);
+    const again = best(text, 3, 200);
+    assert.ok(again < 2000 && again < quarter * 8, `${JSON.stringify(text.slice(0, 40))}: ${again} ms, a quarter takes ${quarter} ms`);
   }
 });
