@@ -39,6 +39,92 @@ test('tokens of known services', () => {
   ]);
 });
 
+const hex = (length: number) => '0a1b2c3d4e5f6789'.repeat(Math.ceil(length / 16)).slice(0, length);
+/** Invented values in the format of each provider. */
+const API_KEYS = [
+  'sk' + '-proj-' + alnum(48) + '_-' + alnum(20),
+  'sk' + '-svcacct-' + alnum(48),
+  'sk' + '-admin-' + alnum(48),
+  'sk' + '-or-v1-' + hex(64),
+  'sk' + '-ant-admin01-' + alnum(40),
+  'pp' + 'lx-' + alnum(48),
+  'gs' + 'k_' + alnum(52),
+  'xa' + 'i-' + alnum(80),
+  'h' + 'f_' + alnum(34),
+  'r' + '8_' + alnum(37),
+  'gl' + 'pat-' + alnum(20),
+  'gl' + 'pat-' + alnum(27) + '.01.' + alnum(9),
+  'gl' + 'ptt-' + hex(40),
+  'do' + 'p_v1_' + hex(64),
+  'do' + 'o_v1_' + hex(64),
+  'lin' + '_api_' + alnum(40),
+  'secret' + '_' + alnum(43),
+  'nt' + 'n_' + alnum(46),
+  'sntr' + 'ys_' + 'eyJ' + alnum(60) + '=_' + alnum(43),
+  'sntr' + 'yu_' + hex(64),
+  'ph' + 'c_' + alnum(43),
+  'ph' + 'x_' + alnum(43),
+  'S' + 'G.' + alnum(20) + '-_.' + alnum(43),
+  'r' + 'e_' + alnum(8) + '_' + alnum(24),
+  'ke' + 'y-' + hex(32),
+  'S' + 'K' + hex(32),
+  '123456789' + ':AA' + alnum(33),
+  Buffer.from('123456789' + '012345678').toString('base64') + '.' + alnum(6) + '.' + alnum(38),
+  Buffer.from('123456789' + '0123456789').toString('base64').replaceAll('=', '') + '.' + alnum(6) + '.' + alnum(38),
+  'shp' + 'at_' + hex(32),
+  'shp' + 'ss_' + hex(32),
+  'shp' + 'ca_' + hex(32),
+  'pk' + '_live_' + alnum(24),
+  'pk' + '_test_' + alnum(24),
+  'rk' + '_live_' + alnum(24),
+  'wh' + 'sec_' + alnum(32),
+  'sk' + '_' + alnum(28),
+  ...['appl', 'goog', 'amzn', 'strp'].map((store) => store + '_' + alnum(27)),
+  'sb' + 'p_' + hex(40),
+  'sb' + '_secret_' + alnum(22) + '_' + alnum(8),
+  'sb' + '_publishable_' + alnum(22) + '_' + alnum(8),
+  ...['sk', 'pk'].map((kind) => kind + '.' + 'eyJ' + alnum(60) + '.' + alnum(22)),
+  'py' + 'pi-AgE' + alnum(120),
+  'dckr' + '_pat_' + alnum(27),
+  'dp' + '.st.' + alnum(43),
+  'dp' + '.st.dev_eu.' + alnum(43),
+  'fi' + 'gd_' + alnum(40),
+  'ATA' + 'TT3x' + alnum(60) + '=' + hex(8).toUpperCase(),
+];
+
+test('API keys of providers', () => {
+  const mark = '[secret:api-key]';
+  check(API_KEYS.flatMap((key): [string, string][] => [
+    [key, mark],
+    [`ключ ${key}, дальше`, `ключ ${mark}, дальше`],
+    [`{"a": "${key}"}\\n${key}\\n`, `{"a": "${mark}"}\\n${mark}\\n`],
+    [`API_KEY=${key}`, `API_KEY=${mark}`],
+  ]));
+  check([
+    ['https://api.telegram.org/bot' + '123456789' + ':AA' + alnum(33) + '/getMe', `https://api.telegram.org/bot${mark}/getMe`],
+    ['ya' + '29.' + 'a0' + alnum(60), '[secret:google]'],
+  ]);
+  // Inside a longer name it is not a prefix. "sk" and "secret" are left out: they have looser rules of their own.
+  unchanged(['pp' + 'lx-' + alnum(48), 'gs' + 'k_' + alnum(52), 'h' + 'f_' + alnum(34), 'ph' + 'c_' + alnum(43), 'S' + 'K' + hex(32)].map((key) => `x${key}`));
+  unchanged([
+    're_render_all_the_components_v2',
+    're_RenderAllTheComponentsAgain',
+    'pre_' + alnum(24),
+    'hf_transformers_model_loader_for_tests',
+    'sk_slovak_translation_messages_file',
+    'goog_analytics_measurement_identifier',
+    'phc_rounds and gsk_test and xai-models and pplx-online',
+    'monkey-' + hex(32),
+    'cache-key-' + hex(32),
+    'SG.region.name',
+    '12345678:some text after a number',
+    'MyVeryLongClassNameForServices.method.anotherVeryLongPropertyNameHere12',
+    'dp.st.margin and pk.eyJ and pypi-publish',
+    'secret_santa_list_for_the_office_party_2026_december',
+    'ATATTAGCATTACGGATTACAGATTACAGATTACA',
+  ]);
+});
+
 test('private keys', () => {
   for (const kind of ['PRIVATE KEY', 'RSA PRIVATE KEY', 'OPENSSH PRIVATE KEY', 'PGP PRIVATE KEY BLOCK']) {
     check([[`до\n${keyBlock(kind)}\nпосле`, 'до\n[secret:private-key]\nпосле']]);
@@ -119,6 +205,124 @@ test('name and value: the name stays', () => {
     ['Server=db;Pwd=' + 'abc12345;', `Server=db;Pwd=${v};`],
     [`пароль: ${PASSWORD} от базы`, `пароль: ${v} от базы`],
     [`A_TOKEN=${alnum(12)}\\nB_TOKEN=${alnum(12)}`, `A_TOKEN=${v}\\nB_TOKEN=${v}`],
+  ]);
+});
+
+test('the last word of a name decides', () => {
+  const v = '[secret:value]';
+  const value = alnum(24);
+  const upper = [
+    'CLOUDFLARE_API_TOKEN', 'REVENUECAT_ADMIN_KEY', 'POSTHOG_KEY', 'RC_WEBHOOK_SECRET', 'REVENUECAT_WEBHOOK_AUTH', 'SENTRY_DSN',
+    'EXPO_UPDATES_PRIVATE_KEY', 'ASC_PRIVATE_KEY', 'APIKEY', 'SMTP_PASS', 'DB_PASSWD', 'DB_PWD', 'AWS_CREDENTIALS', 'APP_CREDENTIAL', 'APK_SIGNATURE',
+  ];
+  const other = ['openaiApiKey', 'posthogKey', 'webhookAuth', 'dbPass', 'awsCredentials', 'x-api-key', 'service.token', 'app.posthog.key', 'csrfToken', 'nextToken', 'request-signature'];
+  check(upper.flatMap((name): [string, string][] => [
+    [`${name}=qwertyui`, `${name}=${v}`],
+    [`export ${name}='${value}'`, `export ${name}='${v}'`],
+  ]));
+  check([...upper, ...other].flatMap((name): [string, string][] => [
+    [`"${name}": "${value}"`, `"${name}": "${v}"`],
+    [`  ${name}: ${value}\n`, `  ${name}: ${v}\n`],
+    [`${name} = '${value}'`, `${name} = '${v}'`],
+  ]));
+  check([
+    [`cli --posthog-key ${value} --webhook-auth=${value}`, `cli --posthog-key ${v} --webhook-auth=${v}`],
+    [`cli --token --password ${PASSWORD}`, `cli --token --password ${v}`],
+    [`key: "${value}"`, `key: "${v}"`],
+    // A name that turns out to be harmless does not hide the next one
+    [`key: password=${PASSWORD}`, `key: password=${v}`],
+    [`"key": "{\\"password\\": \\"${PASSWORD}\\"}"`, `"key": "{\\"password\\": \\"${v}\\"}"`],
+    [`cacheKey=token=${value}`, `cacheKey=token=${v}`],
+    ['DATABASE_DSN=postgres://app:' + 'pass@db/app', 'DATABASE_DSN=postgres://app:[secret:password]@db/app'],
+  ]);
+});
+
+test('JSON of a service account', () => {
+  const v = '[secret:value]';
+  const json = `{"type": "service_account", "private_key": "${keyBlock('PRIVATE KEY', '\\n')}", "client_id": "1"}`;
+  check([
+    [`GOOGLE_SERVICE_ACCOUNT_JSON='${json}' run`, `GOOGLE_SERVICE_ACCOUNT_JSON='${v}' run`],
+    [`PLAY_JSON=${json}\nA=1`, `PLAY_JSON=${v}\nA=1`],
+    [`serviceAccountJson: '${json.replaceAll(', ', ',\n')}'`, `serviceAccountJson: '${v}'`],
+    [`"serviceAccountJson": "${json.replaceAll('"', '\\"')}"`, `"serviceAccountJson": "${v}"`],
+  ]);
+  unchanged([`APP_JSON='{"name": "app", "private": true}'`, 'packageJson = { private_key_id: 1 }']);
+});
+
+test('names that only look secret', () => {
+  const value = alnum(24);
+  unchanged([
+    ...['AWS_ACCESS_KEY_ID', 'ASC_KEY_ID', 'ASC_ISSUER_ID', 'GCP_PROJECT_ID', 'PHONE_NUMBER', 'SECRET_NAME', 'KEY_PATH', 'TOKEN_FILE', 'TOKEN_COUNT', 'TOKEN_LIMIT', 'AUTH_TYPE', 'KEY_PREFIX', 'PUBLIC_KEY', 'CACHE_KEY', 'MONKEY', 'OAUTH']
+      .map((name) => `${name}=${value}`),
+    'AUTH_URL=https://x.dev/a1',
+    ...['keyId', 'apiKeyId', 'primaryKey', 'foreignKey', 'sortKey', 'partitionKey', 'cacheKey', 'storageKey', 'tokenCount', 'monkey', 'hotkey', 'author', 'oauth', 'authority', 'secretary', 'compass', 'bypass', 'keyof']
+      .flatMap((name) => [`${name}: '${value}'`, `${name} = ${value}`]),
+    "key: 'Enter'",
+    'key: "user-settings-2026-12-28"',
+    'key: "onboarding.step1.title"',
+    '<li key={item.id} />',
+    'React key: each item1 needs one',
+    'if (event.key === "Enter") return',
+    'const key = createKey2(a)',
+    'const key = `${a}-${b}`',
+    'max_tokens: 1000, tokens: 500',
+    'auth: true, auth: "oauth2", requireAuth: false',
+    'author: bob12345678901234',
+    'signature: string',
+    "credentials: 'same-origin'",
+    'GOOGLE_APPLICATION_CREDENTIALS=./sa1.json GOOGLE_CREDENTIALS=sa1.json',
+    'POSTHOG_KEY=$KEY POSTHOG_KEY=<key> POSTHOG_KEY=${KEY}',
+    'cli --key ./server1.key --auth basic --signature v4',
+    'KEY=value',
+  ]);
+});
+
+test('HTTP headers', () => {
+  const v = '[secret:value]';
+  const token = alnum(20);
+  check(['X-API-Key', 'x-goog-api-key', 'api-key', 'apikey', 'X-Auth-Token'].flatMap((name): [string, string][] => [
+    [`${name}: ${token}`, `${name}: ${v}`],
+    [`curl -H "${name}: ${token}" https://x.dev`, `curl -H "${name}: ${v}" https://x.dev`],
+  ]));
+  check([
+    ['X-Api-Key: ' + 'qwertyuiop', `X-Api-Key: ${v}`],
+    [`GET /\nCookie: sid=${token}; theme=dark\nHost: x`, 'GET /\nCookie: [secret:cookie]\nHost: x'],
+    [`Set-Cookie: sid=${token}; Path=/; HttpOnly`, 'Set-Cookie: [secret:cookie]'],
+    [`curl -H 'cookie: sid=${token}; a=1' https://x.dev`, "curl -H 'cookie: [secret:cookie]' https://x.dev"],
+    [`{"Cookie": "sid=${JWT}", "a": 1}`, '{"Cookie": "[secret:cookie]", "a": 1}'],
+    [`"-H \\"Cookie: sid=${token}\\" x"`, '"-H \\"Cookie: [secret:cookie]\\" x"'],
+  ]);
+  unchanged([
+    'X-Api-Key: $KEY',
+    'X-Api-Key: <key>',
+    'X-Api-Key: required',
+    'cookie: string',
+    'Cookie: the browser sends it',
+    'Cookie: sid=$SID; b=${B}',
+    'cookieName: sid=1',
+  ]);
+});
+
+test('parameters and keys in URLs', () => {
+  const v = '[secret:value]';
+  const names = ['api_key', 'apikey', 'token', 'access_token', 'secret', 'signature', 'sig', 'X-Amz-Signature'];
+  check(names.flatMap((name): [string, string][] => [
+    [`https://x.dev/a?${name}=qwertyui&b=1`, `https://x.dev/a?${name}=${v}&b=1`],
+    [`(https://x.dev/a?b=1&${name}=${alnum(20)}%3D)`, `(https://x.dev/a?b=1&${name}=${v})`],
+  ]));
+  check([
+    [`https://x.dev/?key=${alnum(20)}#a`, `https://x.dev/?key=${v}#a`],
+    [`https://x.dev/?key=${hex(32)}`, `https://x.dev/?key=${v}`],
+    [`https://${hex(32)}@o1.ingest.sentry.io/2`, `https://${v}@o1.ingest.sentry.io/2`],
+    [`SENTRY_DSN=https://${hex(32)}@o1.ingest.sentry.io/2`, `SENTRY_DSN=https://${v}@o1.ingest.sentry.io/2`],
+  ]);
+  unchanged([
+    'https://x.dev/?key=home&sort=1',
+    'https://x.dev/?key=user-settings-page',
+    'https://x.dev/?token=$TOKEN&secret=${SECRET}&sig={sig}',
+    'https://x.dev/?sig=1&design=abcdefgh',
+    'https://longusernamewithoutdigits@github.com/a/b',
+    'https://bob@github.com/a/b',
   ]);
 });
 
@@ -345,9 +549,10 @@ test('a second pass changes nothing', () => {
     'https://user:' + 'pass@host', `DB_PASSWORD=${PASSWORD}`, `"apiKey": "${alnum(12)}"`, `TOKEN=${GITHUB}`,
     `cli --password ${PASSWORD} --token "${alnum(12)}"`, `curl -u bob:${PASSWORD}`, `mysql -p${PASSWORD}`, `redis-cli -a '${PASSWORD}'`,
     `curl -ubob:${PASSWORD}`, `sshpass -p ${PASSWORD} ssh host`, `sshpass -p'${PASSWORD}' ssh host`,
+    ...API_KEYS, `POSTHOG_KEY=${alnum(24)}`, `Cookie: a=${alnum(9)}`, `https://x.dev/?sig=${alnum(9)}`, `https://${hex(32)}@x.dev`,
   ].join('\n');
   const once = redact(text);
-  assert.equal(once.match(/\[secret:/g)?.length, 18);
+  assert.equal(once.match(/\[secret:/g)?.length, 22 + API_KEYS.length);
   assert.equal(redact(once), once);
 });
 
@@ -364,6 +569,10 @@ test('1 MB takes less than 200 ms, whatever the text is', () => {
     'mysql', 'mysql ', 'mysql -p', 'mysql "', 'mysql \'"', 'mysql -pa;', 'mysql \\\n', 'redis-cli -a ',
     'curl', 'curl ', 'curl -u', 'curl -ua:', 'curl -ua:;', 'curl -s', 'curl "',
     'sshpass', 'sshpass ', 'sshpass -p', 'sshpass -p ', 'sshpass -p a ', 'sshpass -P ', 'sshpass -P "', 'sshpass -v ', 'sshpass \\\n',
+    'pplx-', 'gsk_', 'xai-', 'hf_', 'r8_', 'ya29.', 'glpat-', 'dop_v1_', 'lin_api_', 'secret_a ', 'ntn_', 'sntrys_', 'phc_', 'SG.', 'SG.a', 're_', 're_a1A ', 'key-',
+    'SK', '12345678:', '123456789', 'MTIz', 'MTIz.', 'shpat_', 'pk_live_', 'whsec_', 'sk_', 'appl_', 'sbp_', 'sb_secret_', 'pk.eyJ', 'pypi-AgE', 'dckr_pat_', 'dp.st.', 'dp.st.a.', 'figd_', 'ATATT3',
+    'key', 'key=', 'KEY=', 'A_KEY=', 'key: ', 'key="', "key='key=\"key=`", 'token=', 'TOKEN=', '_KEY', 'aKey:', 'auth=', 'dsn:', 'a.key ', '--key ', '--key=', '--token --token ', 'pass:',
+    'A_JSON={', 'A_JSON="{', "A_JSON='{private_key", 'Cookie:', 'Cookie: a', 'Cookie: a=', 'Cookie: a=;\n', '?key=', '&token=', '?a', '?token', '://a1', '://a1@',
   ];
   // The second form has one start and a long tail.
   const texts = samples.flatMap((s) => [s.repeat(Math.ceil(2 ** 20 / s.length)), `password="${s.repeat(Math.ceil(2 ** 20 / s.length))}`]);

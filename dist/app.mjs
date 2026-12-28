@@ -194,10 +194,104 @@ var init_config = __esm({
 
 // src/text/redact.ts
 function redact(text) {
-  return RULES.reduce(
-    (result, [pattern, replacement]) => typeof replacement === "string" ? result.replace(pattern, replacement) : result.replace(pattern, replacement),
+  let result = RULES.reduce(
+    (t, [pattern, replacement]) => typeof replacement === "string" ? t.replace(pattern, replacement) : t.replace(pattern, replacement),
     text
   );
+  if (result.includes("private_key")) result = hideValues(result, JSON_ASSIGNMENT, findServiceAccount);
+  result = hideValues(result, FLAG, findFlagValue);
+  result = hideValues(result, ASSIGNMENT, findAssignedValue);
+  return result.replace(GOOGLE_ACCESS_TOKEN, "[secret:google]");
+}
+function hideValues(text, head, find) {
+  let result = "";
+  let done = 0;
+  head.lastIndex = 0;
+  for (let match = head.exec(text); match; match = head.exec(text)) {
+    const range = find(text, head.lastIndex, match);
+    if (!range) continue;
+    result += `${text.slice(done, range[0])}[secret:value]`;
+    done = head.lastIndex = range[1];
+  }
+  return result + text.slice(done);
+}
+function readAt(pattern, text, at) {
+  pattern.lastIndex = at;
+  return pattern.exec(text);
+}
+function findUnquoted(text, at, value, isSecret) {
+  const start = readAt(value.start, text, at)?.[0];
+  if (!start || !isSecret(start)) return null;
+  return [at, at + readAt(value.whole, text, at)[0].length];
+}
+function findAssignedValue(text, at, match) {
+  const [, name = "", id = "", assign = ""] = match;
+  const strength = strengthOf(name, id);
+  if (!strength) return null;
+  const isEnv = assign === "=" && name === name.toUpperCase();
+  const isEnvValue = (value) => isEnv && (strength === "sure" || strength === "env") && isEnvSecret(name, value);
+  const quoted = readAt(QUOTED, text, at);
+  if (quoted) {
+    const [whole, quote = "", value = ""] = quoted;
+    const isSecret = isEnvValue(value) || (strength === "sure" ? isQuotedSecret(name, value) : isRandom(strength, value));
+    return isSecret ? [at + quote.length, at + whole.length] : null;
+  }
+  const env = isEnv ? findUnquoted(text, at, ENV_VALUE, isEnvValue) : null;
+  if (env) return env;
+  const isHeader = /^x-/i.test(id) && assign.includes(":");
+  const range = findUnquoted(text, at, BARE_VALUE, (start) => {
+    const value = withoutFullStop(start);
+    if (/[([]/.test(text[at + start.length] ?? "")) return false;
+    if (strength !== "sure") return isRandom(strength, value);
+    return isBareSecret(name, value) || isHeader && isHeaderSecret(name, value);
+  });
+  return range && [at, at + withoutFullStop(text.slice(...range)).length];
+}
+function findFlagValue(text, at, match) {
+  const [, name = "", id = "", separator = ""] = match;
+  const strength = strengthOf(name, id);
+  if (!strength) return null;
+  const isSecret = (value, isQuoted) => strength === "sure" ? isFlagSecret(name, separator, isQuoted ? value : void 0, value) : isRandom(strength, value);
+  const quoted = readAt(QUOTED, text, at);
+  if (quoted) {
+    const [whole, quote = "", value = ""] = quoted;
+    return !quote.endsWith("`") && isSecret(value, true) ? [at + quote.length, at + whole.length] : null;
+  }
+  return findUnquoted(text, at, SHELL_WORD, (value) => isSecret(value, false));
+}
+function findServiceAccount(text, at) {
+  const quoted = readAt(JSON_QUOTED, text, at);
+  if (quoted) {
+    const [whole, quote = "", value = ""] = quoted;
+    return /private_key\\{0,3}["']/.test(value) ? [at + quote.length, at + whole.length] : null;
+  }
+  const line = text.slice(at, at + 5e3).split("\n", 1)[0];
+  return /private_key\\{0,3}["']/.test(line) ? [at, at + line.lastIndexOf("}") + 1 || at + line.length] : null;
+}
+function strengthOf(name, id) {
+  const before = id.slice(0, id.length - name.length).replace(/^[-.$]{1,80}/, "");
+  const isWord = before === "" || /[^A-Za-z0-9]$/.test(before) || /^[A-Z]/.test(name) && /[a-z0-9]$/.test(before);
+  if (/^pass(?!w|p)/i.test(name)) return isWord && before !== "" ? "sure" : null;
+  if (/^key/i.test(name)) {
+    if (SECRET_KEY.test(before)) return "sure";
+    if (ORDINARY_KEY.test(before)) return null;
+    if (before === "") return "key";
+  } else if (!/^(?:auth|cred|dsn|sign)/i.test(name)) return "sure";
+  if (!isWord) return null;
+  return /[A-Z0-9]_$/.test(before) && name === name.toUpperCase() ? "env" : "weak";
+}
+function isRandom(strength, value) {
+  if (!/\d/.test(value) || /\s/.test(value) || isReference(value) || /^[a-z][\w+.-]{0,20}:\/\//i.test(value) || isFileName(value)) return false;
+  const parts = value.slice(0, 1e3).match(/[A-Za-z0-9]{12,}/g)?.filter((part) => /\d/.test(part) && /[A-Za-z]/.test(part)) ?? [];
+  if (strength === "key") return parts.some((p) => p.length >= 20 && /[a-z]/.test(p) && /[A-Z]/.test(p) && /\d.*\d/.test(p));
+  return value.length >= 16 && parts.some((part) => !/^[A-Za-z]+\d{1,4}$/.test(part));
+}
+function isHeaderSecret(name, value) {
+  return value.length >= 8 && !isReference(value) && !isTooPlain(name, value) && !TYPE_OR_LABEL.test(value) && /^[!-~]+$/.test(value);
+}
+function isCookie(value) {
+  if (value.includes("[secret:")) return true;
+  return value.split(";").some((pair) => pair.includes("=") && !isReference(pair.slice(pair.indexOf("=") + 1).trim()));
 }
 function hideUserPassword(match, flag, quote = "", quoted, word) {
   const [, user, password] = /^([^\s:[]+):(.+)$/.exec(quoted ?? word) ?? [];
@@ -228,7 +322,7 @@ function isDbSecret(command, flag, value) {
   return !(/^\d{1,5}(?::\d{1,5})*$/.test(value) && (command.startsWith("psql") || separate && / -p/.test(flag)));
 }
 function isEnvSecret(name, value) {
-  if (name !== name.toUpperCase()) return false;
+  if (/^(?:key|auth|cred|dsn|sign)/i.test(name) && (/^[a-z][\w+.-]{0,20}:\/\//i.test(value) || isFileName(value))) return false;
   return !isReference(value) && !isTooPlain(name, value) && !/^[A-Za-z_][\w.]*[([]/.test(value);
 }
 function isBareSecret(name, value) {
@@ -245,18 +339,84 @@ function isTooPlain(name, value) {
   if (/pwd$/i.test(name) && value.startsWith("/")) return true;
   return /^[\d.,:_-]+$/.test(value) && (!/pass|pwd|пароль/i.test(name) || value.length < 4);
 }
-var NAME, ASSIGN, QUOTED, ENV, BARE, ARGUMENT, argument, FLAG, USER_FLAG, commandOf, DB_COMMAND, DB_PASSWORD_FLAG, GAP, CURL_COMMAND, CURL_USER_FLAG, SSHPASS_FLAG, REDIS_PASSWORD_FLAG, RULES, PROSE, TYPE_OR_LABEL, isToken;
+var START, API_KEY, TELEGRAM_TOKEN, NAME, ASSIGN, ASSIGNMENT, FLAG, QUOTED, unquoted, ENV_VALUE, SHELL_WORD, BARE_VALUE, JSON_ASSIGNMENT, JSON_QUOTED, COOKIE, URL_PARAMETER, ARGUMENT, argument, USER_FLAG, commandOf, DB_COMMAND, DB_PASSWORD_FLAG, GAP, CURL_COMMAND, CURL_USER_FLAG, SSHPASS_FLAG, REDIS_PASSWORD_FLAG, RULES, GOOGLE_ACCESS_TOKEN, withoutFullStop, SECRET_KEY, ORDINARY_KEY, isFileName, PROSE, TYPE_OR_LABEL, isToken;
 var init_redact = __esm({
   "src/text/redact.ts"() {
     "use strict";
-    NAME = "((?:password|passwd|passphrase|(?<=[_-])pass|pwd|secret|token|\u043F\u0430\u0440\u043E\u043B\u044C|\u0442\u043E\u043A\u0435\u043D|(?:api|access|private|secret|encryption|signing|master|role|auth)[_-]?key)(?:_(?:production|prod|staging|dev|test|live|local|old|new)|_?\\d{1,3})?)";
+    START = "(?:(?<![A-Za-z0-9_]|[A-Za-z0-9]-)|(?<=\\\\[nrt]))";
+    API_KEY = new RegExp(
+      `${START}(?:${[
+        "pplx-[A-Za-z0-9]{32,}",
+        // Perplexity
+        "gsk_[A-Za-z0-9]{32,}",
+        // Groq
+        "xai-[A-Za-z0-9]{40,}",
+        // xAI
+        "hf_[A-Za-z0-9]{30,}",
+        // Hugging Face
+        "r8_[A-Za-z0-9]{32,}",
+        // Replicate
+        "glpat-[\\w-]{20,}(?:\\.[0-9a-z]{2}\\.\\w{7,})?|glptt-[0-9a-f]{40}",
+        // GitLab
+        "do[opr]_v1_[0-9a-f]{64}",
+        // DigitalOcean
+        "lin_api_[A-Za-z0-9]{32,}",
+        // Linear
+        "(?:secret_[A-Za-z0-9]{43}|ntn_[A-Za-z0-9]{40})[A-Za-z0-9]*",
+        // Notion
+        "sntrys_[\\w+/=]{40,}|sntryu_[0-9a-f]{64}",
+        // Sentry
+        "ph[cx]_[A-Za-z0-9]{32,}",
+        // PostHog
+        "SG\\.[\\w-]{22}\\.[\\w-]{43}",
+        // SendGrid
+        "re_(?=\\w{0,60}\\d)(?=\\w{0,60}[A-Z])\\w{20,}",
+        // Resend
+        "key-[0-9a-f]{32}(?!\\w)",
+        // Mailgun
+        "SK[0-9a-f]{32}(?!\\w)",
+        // Twilio
+        "(?:[MNO][DTjz][AEIMQUYcgk][w-z0-5]){5}[\\w-]{2,8}\\.[\\w-]{6}\\.[\\w-]{27,}",
+        // Discord: the first part is a number in base64
+        "shp(?:at|ss|ca|pa)_[0-9a-fA-F]{32}",
+        // Shopify
+        "[prs]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{24,}",
+        // Stripe
+        "(?:sk|appl|goog|amzn|strp)_(?=[A-Za-z]{0,60}\\d)[A-Za-z0-9]{20,}",
+        // RevenueCat
+        "sbp_[0-9a-f]{40}|sb_(?:secret|publishable)_[\\w-]{20,}",
+        // Supabase
+        "[ps]k\\.eyJ[\\w-]{16,}\\.[\\w-]{16,}",
+        // Mapbox
+        "pypi-AgE[\\w-]{50,}",
+        // PyPI
+        "dckr_[po]at_[\\w-]{20,}",
+        // Docker Hub
+        "dp\\.(?:st|pt|ct|sa)\\.(?:[a-z0-9_-]{2,35}\\.)?[A-Za-z0-9]{40,}",
+        // Doppler
+        "figd_[\\w-]{30,}",
+        // Figma
+        "ATATT3[\\w=-]{30,}"
+        // Atlassian
+      ].join("|")})`,
+      "g"
+    );
+    TELEGRAM_TOKEN = new RegExp(`(?:${START}|(?<=\\bbot))\\d{8,10}:[\\w-]{35}(?![\\w-])`, "g");
+    NAME = "((?:password|passwd|passphrase|pass|pwd|secret|token|key|auth|credentials?|dsn|signature|\u043F\u0430\u0440\u043E\u043B\u044C|\u0442\u043E\u043A\u0435\u043D)(?:_(?:production|prod|staging|dev|test|live|local|old|new)|_?\\d{1,3})?)(?=[\\s\"'`\\]\\\\:=])(?<=([\\w.$\u0430-\u044F\u0451-]{0,80}))";
     ASSIGN = "((?:\\\\{0,3}[\"'`]\\]?)?(?:[ \\t]*:[ \\t]*string(?=[ \\t]*=))?[ \\t]*(?::=|[:=])[ \\t]*)";
-    QUOTED = new RegExp(`${NAME}${ASSIGN}(\\\\{0,3}["'\`])((?:(?!\\3)(?:\\\\.|[^\\\\\\n])){1,20000})`, "gi");
-    ENV = new RegExp(`${NAME}(=)((?:(?!\\\\[nrt"'])[^\\s"'\`]){1,20000})`, "gi");
-    BARE = new RegExp(`${NAME}${ASSIGN}([^\\s"'\`&,;|(){}[\\]<>\\\\]{1,20000})([([]?)`, "gi");
+    ASSIGNMENT = new RegExp(NAME + ASSIGN, "gi");
+    FLAG = new RegExp(`(?:(?<![\\w-])|(?<=\\\\[nrt]))--(?!no-)[\\w-]{0,40}?${NAME}([ \\t]+|=)`, "gi");
+    QUOTED = /(\\{0,3}["'`])((?:(?!\1)(?:\\.|[^\\\n])){1,20000})/y;
+    unquoted = (char) => ({ start: new RegExp(`${char}{1,64}`, "y"), whole: new RegExp(`${char}{1,20000}`, "y") });
+    ENV_VALUE = unquoted(`(?:(?!\\\\[nrt"'])[^\\s"'\`])`);
+    SHELL_WORD = unquoted(`(?:(?!\\\\[nrt"'])[^\\s"'\`;|&<>()])`);
+    BARE_VALUE = unquoted("[^\\s\"'`&,;|(){}[\\]<>\\\\]");
+    JSON_ASSIGNMENT = new RegExp(`(?:_JSON|[a-z]Json)${ASSIGN}(?=\\\\{0,3}["'\`]?\\{)`, "g");
+    JSON_QUOTED = /(\\{0,3}["'`])((?:(?!\1)(?:\\[^]|[^\\])){1,20000})/y;
+    COOKIE = /((?<![\w-])(?:Set-)?Cookie\\{0,3}["'`]?[ \t]{0,20}:[ \t]{0,20}\\{0,3}["'`]?)(?=[^\s=;,"'`(){}[\]]{1,200}=)((?:(?!\\[nrt"'])[^"'`\n]){1,20000})/gi;
+    URL_PARAMETER = /([?&#](?:[\w.-]{0,40}(?:api[_-]?key|token|secret|signature|password)|sig|key)=)([^\s&#"'`<>()[\]\\]{1,20000})/gi;
     ARGUMENT = `(?:(\\\\{0,3}["'])((?:(?!\\QUOTE)(?:\\\\.|[^\\\\\\n])){1,20000})|((?:(?!\\\\[nrt"'])[^\\s"'\`;|&<>()]){1,20000}))`;
     argument = (quoteGroup) => ARGUMENT.replace("QUOTE", String(quoteGroup));
-    FLAG = new RegExp(`((?:(?<![\\w-])|(?<=\\\\[nrt]))--(?!no-)[\\w-]{0,40}?)${NAME}([ \\t]+|=)${argument(4)}`, "gi");
     USER_FLAG = new RegExp(`((?<![\\w-])(?:-[a-zA-Z]{0,6}u[ \\t]+|--(?:proxy-)?user(?:[ \\t]+|=)))${argument(2)}`, "g");
     commandOf = (programs) => new RegExp(`(?<![\\w-])(?:${programs})(?=[ \\t])(?:\\\\\\r?\\n|(?!\\\\[nr])(?:"[^"\\n]*"|'[^'\\n]*'|[^\\n;|&])){0,20000}`, "g");
     DB_COMMAND = commandOf("mysql|mysqldump|mysqladmin|mariadb|mariadb-dump|psql|redis-cli");
@@ -287,7 +447,8 @@ var init_redact = __esm({
         /(?:(?<!\w|\w-)|(?<=\\[nrt]))sk-(?=[\w-]{0,100}(?:[0-9A-Z]|[a-z]{20}))[\w-]{20,}/g,
         "[secret:api-key]"
       ],
-      [/[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g, "[secret:api-key]"],
+      [API_KEY, "[secret:api-key]"],
+      [TELEGRAM_TOKEN, "[secret:api-key]"],
       [/(?:xox[a-z]|xapp)-[A-Za-z0-9-]{10,}/g, "[secret:slack]"],
       [/npm_[A-Za-z0-9]{36,}/g, "[secret:npm]"],
       [/AIza[\w-]{35,}/g, "[secret:google]"],
@@ -299,9 +460,15 @@ var init_redact = __esm({
         /(:\/\/[^\s/:@[\]"'`<>]*:)(?!\$[{(]|\$\w+@|[<{]|\[secret:)[^\s/?#"'`<>]+(?=@)/g,
         "$1[secret:password]"
       ],
+      // Sentry DSN and the like: a key instead of a user name
+      [/(:\/\/)(?=[A-Za-z]{0,200}\d)[A-Za-z0-9]{20,200}(?=@)/g, "$1[secret:value]"],
+      [COOKIE, (match, name, value) => isCookie(value) ? `${name}[secret:cookie]` : match],
       [
-        FLAG,
-        (match, dashes, name, separator, quote = "", quoted, word) => isFlagSecret(name, separator, quoted, word) ? `${dashes}${name}${separator}${quote}[secret:value]` : match
+        URL_PARAMETER,
+        (match, name, value) => {
+          const isSecret = /^.key=$/i.test(name) ? /^(?=.*\d).{16,}$/.test(value) : value.length >= 6;
+          return isSecret && !isReference(value) ? `${name}[secret:value]` : match;
+        }
       ],
       [USER_FLAG, hideUserPassword],
       [CURL_COMMAND, (command) => command.replace(CURL_USER_FLAG, hideUserPassword)],
@@ -315,21 +482,13 @@ var init_redact = __esm({
           command.startsWith("redis-cli") ? REDIS_PASSWORD_FLAG : DB_PASSWORD_FLAG,
           (match, flag, quote = "", quoted, word) => isDbSecret(command, flag, quoted ?? word) ? `${flag}${quote}[secret:value]` : match
         )
-      ],
-      [
-        QUOTED,
-        (match, name, assign, quote, value) => assign === "=" && isEnvSecret(name, value) || isQuotedSecret(name, value) ? `${name}${assign}${quote}[secret:value]` : match
-      ],
-      [ENV, (match, name, assign, value) => isEnvSecret(name, value) ? `${name}${assign}[secret:value]` : match],
-      [
-        BARE,
-        (match, name, assign, value, bracket) => {
-          const secret = value.replace(/[.:]{1,3}$/, "");
-          if (bracket || !isBareSecret(name, secret)) return match;
-          return `${name}${assign}[secret:value]${value.slice(secret.length)}`;
-        }
       ]
     ];
+    GOOGLE_ACCESS_TOKEN = new RegExp(`${START}ya29\\.(?:[a-z]\\.)?[\\w-]{20,}`, "g");
+    withoutFullStop = (value) => value.replace(/(?<![.:])[.:]{1,3}$/, "");
+    SECRET_KEY = /(?:api|access|private|secret|encryption|signing|master|role|auth|admin)[._-]?$/i;
+    ORDINARY_KEY = /(?:primary|foreign|sort|partition|cache|storage|public|query|group|unique|composite|object|hot|map|row|column|lookup|translation|i18n|index|dedupe|idempotency|event|item|section|route|path|file|react)[._-]?$/i;
+    isFileName = (value) => /\.(?:json|pem|p8|p12|key|crt|cer|txt|ya?ml)$/i.test(value);
     PROSE = /^(?:a|an|and|are|argument|as|but|by|can|does|flag|flags|for|from|has|if|in|instead|is|must|on|option|options|or|parameter|should|string|that|the|to|value|was|when|which|will|with|you|your)[,.:]?$/i;
     TYPE_OR_LABEL = /^(?:string|number|text|password|passwd|secret|token|api[_-]?key|required|optional|hidden)$/i;
     isToken = (name) => /token|токен/i.test(name);
