@@ -52,7 +52,7 @@ export interface ImportResult {
  * Bump whenever the transcript parser, the redaction rules or the card or log format change:
  * then the next import rebuilds every session whose transcript still exists.
  */
-export const STORE_VERSION = 2;
+export const STORE_VERSION = 3;
 
 type Outcome = 'imported' | 'unchanged' | 'excluded' | 'empty';
 

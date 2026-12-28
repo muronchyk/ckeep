@@ -139,25 +139,47 @@ function changedFile(tool: unknown, input: Json): string {
 /** Written by Claude Code, hooks or the editor. Removed together with the content. */
 const SERVICE_TAGS = [
   'system-reminder', 'local-command-stdout', 'local-command-stderr', 'bash-stdout', 'bash-stderr',
-  'preview-annotation-context', 'ide_opened_file', 'ide_selection', 'user-prompt-submit-hook',
+  'ide_opened_file', 'ide_selection', 'user-prompt-submit-hook',
 ];
 /** The content belongs to the human, only the tags are removed. */
 const WRAPPER_TAGS = ['pasted_content', 'user_memory_input'];
-/** A text that starts like this was not written by the human: app events, messages of agents, cut-off command output. */
+/** What the human sees in the app, such as <artifact-view-context>. Matched by the ending, because new names keep appearing. */
+const UI_CONTEXT_TAG = /<(\/?)([\w-]+-(?:view|annotation)-context)(?:\s[^<>]*)?>/g;
+/** A text that starts like this was not written by the human: app events, messages of agents, cut-off output and context. */
 const NOT_HUMAN = new RegExp(
   `^(?:\\[Request interrupted|<(?:${[
     'side-sessions-event', 'ci-monitor-event', 'task-notification', 'system-notification',
     'agent-message', 'cross-session-message', 'teammate-message', 'channel-message',
     'local-command-stdout', 'local-command-stderr', 'bash-stdout', 'bash-stderr',
+    'artifact-view-context', 'preview-annotation-context',
   ].join('|')})(?![\\w-]))`,
 );
 
 /** Removes what Claude Code itself adds to the text of the human. Unknown and unclosed tags stay as text. */
 function cleanHumanText(text: string): string {
-  const own = SERVICE_TAGS.reduce((t, tag) => replaceTag(t, tag, () => ''), text).trim();
+  const own = withoutUiContext(SERVICE_TAGS.reduce((t, tag) => replaceTag(t, tag, () => ''), text)).trim();
   if (NOT_HUMAN.test(own)) return ''; // before unwrapping: pasted text may start with anything
   const commands = replaceTag(unwrapCommand(own), 'bash-input', (command) => (command.trim() ? `!${command.trim()}` : ''));
   return WRAPPER_TAGS.reduce((t, tag) => replaceTag(t, tag, withoutTagLines), commands).trim();
+}
+
+/** Removes only closed elements. One pass over all tags: a search per name would be slow on a text with many names. */
+function withoutUiContext(text: string): string {
+  const tags = [...text.matchAll(UI_CONTEXT_TAG)].map((m) => ({ closing: m[1] === '/', name: m[2]!, start: m.index, end: m.index + m[0].length }));
+  const lastClosing = new Map(tags.filter((t) => t.closing).map((t) => [t.name, t.start]));
+  let result = '';
+  let from = 0;
+  let open: (typeof tags)[number] | null = null;
+  for (const tag of tags) {
+    if (!open) {
+      if (!tag.closing && (lastClosing.get(tag.name) ?? -1) > tag.start) open = tag;
+    } else if (tag.closing && tag.name === open.name) {
+      result += text.slice(from, open.start);
+      from = tag.end;
+      open = null;
+    }
+  }
+  return result + text.slice(from);
 }
 
 /** Tags on their own lines leave no empty lines behind. */

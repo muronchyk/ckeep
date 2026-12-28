@@ -600,10 +600,27 @@ function changedFile(tool2, input2) {
   return "";
 }
 function cleanHumanText(text) {
-  const own2 = SERVICE_TAGS.reduce((t, tag) => replaceTag(t, tag, () => ""), text).trim();
+  const own2 = withoutUiContext(SERVICE_TAGS.reduce((t, tag) => replaceTag(t, tag, () => ""), text)).trim();
   if (NOT_HUMAN.test(own2)) return "";
   const commands = replaceTag(unwrapCommand(own2), "bash-input", (command) => command.trim() ? `!${command.trim()}` : "");
   return WRAPPER_TAGS.reduce((t, tag) => replaceTag(t, tag, withoutTagLines), commands).trim();
+}
+function withoutUiContext(text) {
+  const tags = [...text.matchAll(UI_CONTEXT_TAG)].map((m) => ({ closing: m[1] === "/", name: m[2], start: m.index, end: m.index + m[0].length }));
+  const lastClosing = new Map(tags.filter((t) => t.closing).map((t) => [t.name, t.start]));
+  let result = "";
+  let from = 0;
+  let open2 = null;
+  for (const tag of tags) {
+    if (!open2) {
+      if (!tag.closing && (lastClosing.get(tag.name) ?? -1) > tag.start) open2 = tag;
+    } else if (tag.closing && tag.name === open2.name) {
+      result += text.slice(from, open2.start);
+      from = tag.end;
+      open2 = null;
+    }
+  }
+  return result + text.slice(from);
 }
 function unwrapCommand(text) {
   if (!findTag(text, "command-name")) return text;
@@ -636,7 +653,7 @@ function matchFrom(text, pattern, from) {
   regex.lastIndex = from;
   return regex.exec(text);
 }
-var SERVICE_TAGS, WRAPPER_TAGS, NOT_HUMAN, withoutTagLines, isObject2, str, blocks, isToolResult, isFailedResult, texts, joinTexts;
+var SERVICE_TAGS, WRAPPER_TAGS, UI_CONTEXT_TAG, NOT_HUMAN, withoutTagLines, isObject2, str, blocks, isToolResult, isFailedResult, texts, joinTexts;
 var init_transcript = __esm({
   "src/transcript.ts"() {
     "use strict";
@@ -646,12 +663,12 @@ var init_transcript = __esm({
       "local-command-stderr",
       "bash-stdout",
       "bash-stderr",
-      "preview-annotation-context",
       "ide_opened_file",
       "ide_selection",
       "user-prompt-submit-hook"
     ];
     WRAPPER_TAGS = ["pasted_content", "user_memory_input"];
+    UI_CONTEXT_TAG = /<(\/?)([\w-]+-(?:view|annotation)-context)(?:\s[^<>]*)?>/g;
     NOT_HUMAN = new RegExp(
       `^(?:\\[Request interrupted|<(?:${[
         "side-sessions-event",
@@ -665,7 +682,9 @@ var init_transcript = __esm({
         "local-command-stdout",
         "local-command-stderr",
         "bash-stdout",
-        "bash-stderr"
+        "bash-stderr",
+        "artifact-view-context",
+        "preview-annotation-context"
       ].join("|")})(?![\\w-]))`
     );
     withoutTagLines = (inner) => inner.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
@@ -1241,7 +1260,7 @@ var init_store = __esm({
     init_redact();
     init_transcript();
     init_workspace();
-    STORE_VERSION = 2;
+    STORE_VERSION = 3;
     LIMITS = { command: 500, title: 80, request: 2e3, plan: 4e3, report: 1500, message: 600 };
     REPORTS = 2;
     LAST_MESSAGES = 6;

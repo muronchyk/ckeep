@@ -257,11 +257,28 @@ test('app events and messages of agents are not human messages', () => {
 });
 
 test('cleaning: context added by the app, the editor and hooks is removed', () => {
-  for (const tag of ['preview-annotation-context', 'ide_opened_file', 'ide_selection', 'user-prompt-submit-hook']) {
+  for (const tag of ['ide_opened_file', 'ide_selection', 'user-prompt-submit-hook']) {
     assert.deepEqual(events(human(`<${tag}>a\nb</${tag}>\nFix it`)), [message('human', 'Fix it')]);
     assert.deepEqual(events(human(`Fix it\n<${tag} id="1">a</${tag}>`)), [message('human', 'Fix it')]);
     assert.deepEqual(events(human(`<${tag}>only this</${tag}>`)), []);
     assert.deepEqual(events(human(`<${tag}> unclosed`)), [message('human', `<${tag}> unclosed`)]);
+  }
+});
+
+test('cleaning: context of the app interface is removed, also under names not seen yet', () => {
+  const known = ['artifact-view-context', 'preview-annotation-context'];
+  for (const tag of [...known, 'new-thing-view-context', 'pdf-annotation-context']) {
+    assert.deepEqual(events(human(`<${tag} id="1">a\nb</${tag}>\nFix it`)), [message('human', 'Fix it')]);
+    assert.deepEqual(events(human(`Fix <${tag}>a</${tag}>it<${tag}>b</${tag}>`)), [message('human', 'Fix it')]);
+    assert.deepEqual(events(human(`<${tag}>only this</${tag}>`)), []);
+    const unclosed = `<${tag} id="1"> unclosed`;
+    assert.deepEqual(events(human(unclosed)), known.includes(tag) ? [] : [message('human', unclosed)]);
+    assert.deepEqual(events(human(`Look: ${unclosed}`)), [message('human', `Look: ${unclosed}`)]);
+  }
+  // An unclosed element does not hide a closed one after it, and a closing tag of another name does not count
+  assert.deepEqual(events(human('<a-view-context>x <b-view-context>y</b-view-context>')), [message('human', '<a-view-context>x')]);
+  for (const t of ['<a-view-context>x</b-view-context>', '<view-context>x</view-context>', '<a-view-contexts>x</a-view-contexts>']) {
+    assert.deepEqual(events(human(t)), [message('human', t)]);
   }
 });
 
@@ -291,8 +308,8 @@ test('cleaning: unknown tags are ordinary text', () => {
 
 const tags = [
   'system-reminder', 'local-command-stdout', 'local-command-stderr', 'command-name', 'command-message', 'command-args',
-  'bash-input', 'bash-stdout', 'bash-stderr', 'side-sessions-event', 'preview-annotation-context', 'ide_opened_file',
-  'ide_selection', 'user-prompt-submit-hook', 'pasted_content', 'user_memory_input', 'result',
+  'bash-input', 'bash-stdout', 'bash-stderr', 'side-sessions-event', 'preview-annotation-context', 'artifact-view-context',
+  'new-view-context', 'ide_opened_file', 'ide_selection', 'user-prompt-submit-hook', 'pasted_content', 'user_memory_input', 'result',
 ];
 const allTags = `x${tags.map((tag) => `<${tag} a="1">x</${tag}>`).join('')}`;
 
@@ -347,6 +364,7 @@ test('any mix of tag pieces is parsed without errors and keeps the real text', (
 test('lines of 1 MB, including unclosed tags, are parsed fast', () => {
   const pieces = tags.flatMap((tag) => [`<${tag}>`, `<${tag} `, `<${tag}></${tag}>`, `<${tag}>x</${tag} `]);
   const long = ['x', ...pieces].map((s) => s.repeat(Math.ceil(1_000_000 / s.length)));
+  long.push(Array.from({ length: 45_000 }, (_, i) => `<a${i}-view-context>`).join('')); // every name is different
   const start = performance.now();
   for (const t of long) for (const line of [human(t), assistant(t), notification(t)]) parse(line);
   const elapsed = performance.now() - start;
