@@ -1,7 +1,9 @@
 {
-  "name": "ckeep-local",
-  "description": "Installs the ckeep plugin from a local folder.",
-  "owner": { "name": "ckeep" },
+  "name": "ckeep",
+  "description": "ckeep: a local Markdown archive of your Claude Code sessions.",
+  "owner": {
+    "name": "Viktar Muronchyk"
+  },
   "plugins": [
     {
       "name": "ckeep",

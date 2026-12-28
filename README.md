@@ -1,50 +1,98 @@
 # ckeep
 
-Плагин для Claude Code. Копирует ваши сессии в md-файлы в папке `~/.ckeep` и по просьбе подтягивает нужную сессию в текущий разговор. Настраивается один раз, дальше работает в фоне.
+A Claude Code plugin that keeps your sessions as Markdown files in `~/.ckeep` and brings a past session into the current one when you ask.
 
-- «Посмотри, что мы делали по кнопкам»: Claude находит сессию и показывает короткую сводку. Под ней две кнопки: «Принять» и «Полный handoff».
-- «Продолжим»: Claude загружает последний сохранённый handoff или показывает недавние сессии на выбор.
-- «Сохрани handoff»: Claude записывает итог текущей сессии: цель, решения и причины, ваши требования, файлы, что осталось.
-- В начале задачи, где меняется код, Claude один раз проверяет, не трогали ли эти файлы или эту тему раньше. Не нашёл – молчит.
+[Русская версия](README.ru.md)
 
-## Что нужно
+## Why
 
-- **Node 20 или новее**, доступный как `node`. Если менеджер версий включает в проекте старый Node, MCP-сервер и команда терминала выдадут понятную ошибку. Хук старта сессии промолчит и запишет её в `import.log`, её покажет команда `status`.
-- macOS или Linux. На Windows плагин не проверялся.
+Claude Code starts every session from scratch. What you decided last week sits in a transcript you can't search, and by default Claude Code deletes transcripts after 30 days. If you work in several projects, their histories are mixed together.
 
-Запускать `npm install` не нужно: всё собрано в `dist/`.
+ckeep copies each session into plain files, one folder per workspace, and gives Claude tools to search and read them. A new session still starts clean: past work shows up only when you ask for it, or when the check before a code change finds something relevant.
 
-## Установка
+## What you can ask
 
-Скачайте папку проекта и добавьте её как источник плагинов:
+- "Look at what we did on the buttons." Claude finds the session, shows a short summary and offers the full handoff.
+- "Let's continue." Claude loads the last saved handoff or lists recent sessions to choose from.
+- "Save a handoff." Claude writes down the goal, the decisions and their reasons, your requirements, the files and what is left.
+- "Forget this session." Claude deletes it from the archive after you confirm.
+
+Before a task that changes code, Claude also checks once whether earlier sessions touched the same files or topic. If it finds nothing, it says nothing.
+
+Claude searches the current workspace only. To look elsewhere, name the workspace: "see how we did this in web".
+
+## Install
+
+You need Node 20 or newer and macOS or Linux.
 
 ```bash
-claude plugin marketplace add <папка>
+claude plugin marketplace add muronchyk/ckeep
+claude plugin install ckeep@ckeep
 ```
 
-```bash
-claude plugin install ckeep@ckeep-local
-```
-
-`<папка>` – путь к папке, где лежит этот README. Claude Code загружает плагин прямо из неё, поэтому не удаляйте и не переносите её после установки.
-
-Терминал и локальные сессии десктопного приложения читают одни и те же настройки, поэтому ставить плагин второй раз для десктопа не нужно. Сессии, открытые до установки, перезапустите.
-
-## Настройка
-
-Одна команда в Claude Code, один раз:
+Then run this once in Claude Code:
 
 ```
 /ckeep:setup
 ```
 
-Она создаёт хранилище, импортирует все прошлые сессии и сообщает, сколько их. Новые сессии и новые воркспейсы потом подхватываются сами: импорт идёт в фоне при старте сессии и ещё раз перед поиском. Повторный запуск показывает состояние.
+It creates `~/.ckeep` and imports all your past sessions. After that, new sessions and new workspaces are picked up in the background. Until you run it, the plugin writes nothing to disk.
 
-До настройки плагин ничего не пишет на диск.
+Restart any sessions that were open before you installed the plugin. Do the same after updating it.
 
-### Чтобы Claude не спрашивал разрешения
+## Where the data lives
 
-Скиллы плагина заранее разрешают нужные им инструменты. Если Claude Code всё равно спрашивает разрешение, добавьте правила в `~/.claude/settings.json`:
+```
+~/.ckeep/
+  config.json                        settings
+  state.json                         import cache, safe to delete
+  app/                               a workspace
+    2026-01-15-ab12cd34.md           card: title, dates, first request, plans, files
+    2026-01-15-ab12cd34.log.md       the conversation
+    2026-01-15-ab12cd34.handoff.md   saved handoff, if any
+  web/
+```
+
+These are ordinary files. You can read them, copy them and back them up. There is no database. Set `CKEEP_HOME` to use another folder.
+
+## Workspaces
+
+A workspace is the git repository you started Claude in, named after its folder. A git worktree belongs to its main repository. Without git, the workspace is the folder itself.
+
+To keep several repositories in one workspace, run `/ckeep:setup` in their common parent folder.
+
+## Terminal
+
+Installing the plugin does not add a `ckeep` command. Run it with Node, or make an alias:
+
+```bash
+alias ckeep='node "<plugin folder>/dist/ckeep.mjs"'
+```
+
+| Command | What it does |
+|---|---|
+| `ckeep setup [--name <name>]` | Set up and import everything. Run again to see the status |
+| `ckeep search [<words>]` | Find sessions in the current workspace. Without words, the latest ones |
+| `ckeep show <id> [--handoff]` | Show a card or a saved handoff |
+| `ckeep forget <id> --yes` | Delete a session |
+| `ckeep exclude <folder> --yes` | Stop archiving a folder and delete its sessions |
+| `ckeep status` | Session counts, workspaces, recent import errors |
+
+`search` also takes `--workspace <name>`, `--all`, `--since <date>` and `--until <date>`. A word matches from its beginning, so leave the ending off: `button` finds "buttons" and "LoadingButton".
+
+## What is stored
+
+ckeep stores the conversation text, session titles, paths of changed files, commands that were run (first 500 characters), your answers to Claude's questions, approved plans, final reports of agents and saved handoffs.
+
+It does not store tool output, file contents, images, the model's reasoning or the internal conversations of agents.
+
+The plugin sends nothing over the network and never calls a model itself.
+
+Known formats of keys, tokens and passwords are replaced with marks like `[secret:github]` during import. This cannot catch everything, and the archive holds your conversations in full, so never put `~/.ckeep` in a public repository.
+
+## Permissions
+
+The skills pre-approve the tools they need. If Claude Code still asks, add the rules to `~/.claude/settings.json`:
 
 ```json
 {
@@ -62,113 +110,27 @@ claude plugin install ckeep@ckeep-local
 }
 ```
 
-Инструмента `forget_session` в списке нет намеренно: он удаляет сессию навсегда. Правило `mcp__plugin_ckeep_ckeep__*` разрешило бы и его.
+`forget_session` is left out on purpose because it deletes a session for good.
 
-## Где лежат данные
+## Keep transcripts longer
 
-```
-~/.ckeep/
-  config.json                        настройки
-  state.json                         что уже импортировано; кэш, можно удалить
-  import.log                         ошибки фонового импорта
-  app/                               воркспейс
-    2026-01-15-ab12cd34.md           карточка
-    2026-01-15-ab12cd34.log.md       разговор
-    2026-01-15-ab12cd34.handoff.md   сохранённый handoff, если есть
-  web/
-```
-
-- **Карточка** – оглавление сессии: название, даты, первый запрос, утверждённые планы, ответы на вопросы, изменённые файлы, последние сообщения.
-- **Разговор** – все сообщения по порядку, с изменёнными файлами и командами.
-- **Handoff** – текст, который вы попросили сохранить. Один на сессию, новый заменяет старый.
-
-Это обычные файлы: их можно читать, копировать и класть в бэкап. Базы данных нет. Папка доступна только вам. Другое место задаёт переменная окружения `CKEEP_HOME`; она должна быть видна и Claude Code, и терминалу.
-
-## Воркспейсы
-
-Сессии разложены по воркспейсам. Claude ищет только в текущем. В другом воркспейсе или сразу везде он ищет, только если вы прямо об этом попросили: «посмотри, как мы делали это в web».
-
-Воркспейс определяется сам:
-
-- папка внутри git-репозитория – это весь репозиторий, имя берётся от его папки;
-- git worktree относится к основному репозиторию;
-- без git воркспейс – сама папка, где запущен Claude;
-- домашняя папка – отдельный воркспейс `home`, вложенные папки он не захватывает;
-- если имя занято, добавляется имя родительской папки: `work-app`.
-
-**Объединить несколько репозиториев.** Запустите `/ckeep:setup` в их общей папке. Она станет одним воркспейсом, а сессии вложенных переедут в него. Чтобы задать своё имя, назовите его в просьбе или используйте `setup --name`. Общая папка не должна сама лежать внутри git-репозитория: тогда воркспейсом станет весь этот репозиторий.
-
-## Команды терминала
-
-Установка плагина не добавляет команду `ckeep` в терминал. Запускайте её через `node`:
-
-```bash
-node <папка>/dist/ckeep.mjs status
-```
-
-Или добавьте в настройки оболочки сокращение: `alias ckeep='node "<папка>/dist/ckeep.mjs"'`.
-
-| Команда | Что делает |
-|---|---|
-| `ckeep setup [--name <имя>]` | Настроить и импортировать всё. Повторно – показать состояние |
-| `ckeep import` | Импортировать новое и показать ошибки |
-| `ckeep search [<слова>]` | Найти сессии в воркспейсе текущей папки. Без слов – последние |
-| `ckeep show <id>` | Показать карточку. С `--handoff` – сохранённый handoff |
-| `ckeep forget <id> --yes` | Удалить сессию. Без `--yes` – только показать, что будет удалено |
-| `ckeep exclude <папка> --yes` | Исключить папку и удалить её сессии. Без `--yes` – только показать |
-| `ckeep status` | Число сессий, воркспейсы, последние ошибки импорта |
-
-У `search` есть `--workspace <имя>`, `--all`, `--since <дата>` и `--until <дата>`. Дата – `2026-01-15`. Слово ищется с начала, поэтому окончание лучше не писать: `кноп` найдёт и «кнопка», и «кнопок».
-
-## Что хранится, а что нет
-
-**Хранится:** текст разговора, названия сессий, пути изменённых файлов, запущенные команды (первые 500 символов), ваши ответы на вопросы Claude, утверждённые планы, итоговые отчёты агентов, сохранённые handoff.
-
-**Не хранится:** вывод инструментов, содержимое файлов, которые Claude читал или менял, картинки, рассуждения модели, внутренние разговоры агентов.
-
-Плагин ничего не отправляет в сеть и сам не вызывает модель. Но то, что Claude достал из хранилища по вашей просьбе, попадает в разговор, как и любой другой текст.
-
-### Не кладите хранилище в публичный репозиторий
-
-В нём ваши разговоры целиком: код, внутренние названия, пути, чужие имена, обсуждение уязвимостей. Известные форматы ключей, токенов и паролей при импорте заменяются пометками вроде `[secret:github]`, но поймать всё невозможно: пароль, написанный обычными словами, останется в тексте.
-
-## Как удалить данные
-
-- **Одну сессию:** скажите Claude «забудь эту сессию» или назовите другую. Claude покажет название и число сообщений и удалит только после вашего «да». Claude Code при этом может отдельно спросить разрешение на инструмент: удаление намеренно не разрешено заранее. То же из терминала: `ckeep forget <id> --yes`.
-- **Целую папку:** `ckeep exclude <папка> --yes`. Её сессии удаляются и больше не сохраняются.
-- **Всё:** удалите папку `~/.ckeep`. Без `config.json` плагин считается ненастроенным и ничего не пишет.
-
-Удаляются карточка, разговор и сохранённый handoff. Вернуть их нельзя, и снова сессия не импортируется. Если забыть текущую сессию, сохранить в ней handoff уже не получится.
-
-Не удаляются форки этой сессии: каждый нужно забыть отдельно. Собственные транскрипты Claude Code плагин тоже не трогает.
-
-Чтобы отключить проверку в начале задач, поставьте `"autoCheck": false` в `~/.ckeep/config.json`.
-
-## Claude Code удаляет старые сессии
-
-По умолчанию Claude Code хранит транскрипты 30 дней, потом удаляет их без сообщения. Сессии из десктопного приложения он может хранить дольше. То, что успел импортировать ckeep, остаётся, но это уже единственная копия, и в ней нет вывода инструментов.
-
-Срок можно увеличить в `~/.claude/settings.json`, значение – в днях:
+When the rules for parsing or masking change, ckeep rebuilds its files from the original transcripts. It can't do that for a transcript Claude Code has already deleted. Raising the retention period in `~/.claude/settings.json` helps:
 
 ```json
 {
-  "cleanupPeriodDays": 3650
+  "cleanupPeriodDays": 365
 }
 ```
 
-Лучше сделать это сразу: сессии, удалённые до настройки ckeep, вернуть нельзя.
+## Limits
 
-## Чем отличается от похожих инструментов
+- Search matches the beginnings of words. Claude picks word forms, synonyms and translations, and can miss. If it does, give it another word, a file name or the session title.
+- The check before a code change is an instruction to Claude, so it can be skipped.
+- Files changed by shell commands may be missing from the list of changed files. The commands themselves are kept.
+- The transcript format is internal to Claude Code and may change. Import errors show up in `ckeep status`.
+- The archive is not synced between computers.
+- Windows is untested.
 
-- **Handoff сверяется с вашими требованиями.** Когда handoff собирается заново, отдельный агент читает сессию целиком, а потом ещё раз проходит по вашим сообщениям: каждое требование либо учтено, либо отменено вами позже.
-- **Обычные md-файлы, разложенные по воркспейсам.** Их можно открыть и прочитать без плагина.
-- **На старте ничего не подставляется.** Новая сессия начинается чистой. Прошлое появляется в ней, когда вы попросили или когда проверка в начале задачи нашла важное.
+## License
 
-## Ограничения
-
-- Поиск идёт по началам слов, а не по смыслу. Синонимы и перевод подбирает Claude и может не угадать. Тогда назовите другое слово, файл или название сессии.
-- Проверка в начале задачи – инструкция для Claude, а не жёсткий механизм. Он может её пропустить.
-- Файлы, изменённые командами терминала, в список изменённых могут не попасть. Сами команды сохраняются.
-- Формат транскриптов Claude Code внутренний и может измениться. Ошибки импорта видны в `ckeep status`.
-- Переименовать сессию сам Claude может только там, где у него есть такой инструмент. В остальных случаях он покажет готовую команду `/rename`.
-- Хранилище не синхронизируется между компьютерами.
+MIT. Written by Viktar Muronchyk. Licenses of the bundled libraries are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

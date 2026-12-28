@@ -1,5 +1,11 @@
 {
   "name": "ckeep",
   "version": "0.1.0",
-  "description": "Keeps a local Markdown archive of your Claude Code sessions and brings past work into the current one on request."
+  "description": "Keeps a local Markdown archive of your Claude Code sessions and brings past work into the current one on request.",
+  "author": {
+    "name": "Viktar Muronchyk"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/muronchyk/ckeep",
+  "homepage": "https://github.com/muronchyk/ckeep"
 }

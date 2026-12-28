@@ -115,7 +115,7 @@ test('manifests: names, version and source', () => {
   assert.equal(plugin.version, json('package.json').version);
 
   const marketplace = json('.claude-plugin/marketplace.json');
-  assert.equal(marketplace.name, 'ckeep-local');
+  assert.equal(marketplace.name, 'ckeep');
   assert.deepEqual(marketplace.plugins.map((p: any) => [p.name, p.source]), [['ckeep', './']]);
 });
 
