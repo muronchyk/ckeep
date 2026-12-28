@@ -339,11 +339,12 @@ function isTooPlain(name, value) {
   if (/pwd$/i.test(name) && value.startsWith("/")) return true;
   return /^[\d.,:_-]+$/.test(value) && (!/pass|pwd|пароль/i.test(name) || value.length < 4);
 }
-var START, API_KEY, TELEGRAM_TOKEN, NAME, ASSIGN, ASSIGNMENT, FLAG, QUOTED, unquoted, ENV_VALUE, SHELL_WORD, BARE_VALUE, JSON_ASSIGNMENT, JSON_QUOTED, COOKIE, URL_PARAMETER, ARGUMENT, argument, USER_FLAG, commandOf, DB_COMMAND, DB_PASSWORD_FLAG, GAP, CURL_COMMAND, CURL_USER_FLAG, SSHPASS_FLAG, REDIS_PASSWORD_FLAG, RULES, GOOGLE_ACCESS_TOKEN, withoutFullStop, SECRET_KEY, ORDINARY_KEY, isFileName, PROSE, TYPE_OR_LABEL, isToken;
+var START, NOT_A_WORD, API_KEY, TELEGRAM_TOKEN, NAME, ASSIGN, ASSIGNMENT, FLAG, QUOTED, unquoted, ENV_VALUE, SHELL_WORD, BARE_VALUE, JSON_ASSIGNMENT, JSON_QUOTED, COOKIE, URL_PARAMETER, ARGUMENT, argument, USER_FLAG, commandOf, DB_COMMAND, DB_PASSWORD_FLAG, GAP, CURL_COMMAND, CURL_USER_FLAG, SSHPASS_FLAG, REDIS_PASSWORD_FLAG, RULES, GOOGLE_ACCESS_TOKEN, withoutFullStop, SECRET_KEY, ORDINARY_KEY, isFileName, PROSE, TYPE_OR_LABEL, isToken;
 var init_redact = __esm({
   "src/text/redact.ts"() {
     "use strict";
     START = "(?:(?<![A-Za-z0-9_]|[A-Za-z0-9]-)|(?<=\\\\[nrt]))";
+    NOT_A_WORD = "(?:(?=[A-Za-z]{0,60}\\d)|(?=[a-z]{0,60}[A-Z])(?=[A-Z]{0,60}[a-z]))";
     API_KEY = new RegExp(
       `${START}(?:${[
         "pplx-[A-Za-z0-9]{32,}",
@@ -370,7 +371,7 @@ var init_redact = __esm({
         // PostHog
         "SG\\.[\\w-]{22}\\.[\\w-]{43}",
         // SendGrid
-        "re_(?=\\w{0,60}\\d)(?=\\w{0,60}[A-Z])\\w{20,}",
+        `re_(?:[A-Za-z0-9]{8}_${NOT_A_WORD}[A-Za-z0-9]{20,}|(?=\\w{0,60}\\d)(?=\\w{0,60}[A-Z])\\w{20,})`,
         // Resend
         "key-[0-9a-f]{32}(?!\\w)",
         // Mailgun
@@ -382,7 +383,7 @@ var init_redact = __esm({
         // Shopify
         "[prs]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{24,}",
         // Stripe
-        "(?:sk|appl|goog|amzn|strp)_(?=[A-Za-z]{0,60}\\d)[A-Za-z0-9]{20,}",
+        `(?:sk|appl|goog|amzn|strp)_${NOT_A_WORD}[A-Za-z0-9]{20,}`,
         // RevenueCat
         "sbp_[0-9a-f]{40}|sb_(?:secret|publishable)_[\\w-]{20,}",
         // Supabase
@@ -599,40 +600,75 @@ function changedFile(tool2, input2) {
   return "";
 }
 function cleanHumanText(text) {
-  const cleaned = unwrapCommand(cutTag(cutTag(text, "system-reminder"), "local-command-stdout")).trim();
-  return cleaned.startsWith("<local-command-stdout>") || cleaned.startsWith("[Request interrupted") ? "" : cleaned;
+  const own2 = SERVICE_TAGS.reduce((t, tag) => replaceTag(t, tag, () => ""), text).trim();
+  if (NOT_HUMAN.test(own2)) return "";
+  const commands = replaceTag(unwrapCommand(own2), "bash-input", (command) => command.trim() ? `!${command.trim()}` : "");
+  return WRAPPER_TAGS.reduce((t, tag) => replaceTag(t, tag, withoutTagLines), commands).trim();
 }
 function unwrapCommand(text) {
   if (!findTag(text, "command-name")) return text;
-  const rest = cutTag(text, "command-message");
+  const rest = replaceTag(text, "command-message", () => "");
   const name = findTag(rest, "command-name");
   if (!name) return text;
   const args = findTag(rest, "command-args", name.end);
   const command = `${name.inner.trim()} ${args?.inner.trim() ?? ""}`.trim();
   return rest.slice(0, name.start) + command + rest.slice((args ?? name).end);
 }
-function cutTag(text, tag) {
-  let kept = "";
+function replaceTag(text, tag, replacement) {
+  let result = "";
   let from = 0;
   for (let found = findTag(text, tag); found; found = findTag(text, tag, from)) {
-    kept += text.slice(from, found.start);
+    result += text.slice(from, found.start) + replacement(found.inner);
     from = found.end;
   }
-  return kept + text.slice(from);
+  return result + text.slice(from);
 }
 function findTag(text, tag, from = 0) {
-  const open2 = `<${tag}>`;
-  const close = `</${tag}>`;
-  const start = text.indexOf(open2, from);
-  if (start < 0) return null;
-  const closeAt = text.indexOf(close, start + open2.length);
-  if (closeAt < 0) return null;
-  return { start, end: closeAt + close.length, inner: text.slice(start + open2.length, closeAt) };
+  const open2 = matchFrom(text, `<${tag}(?:\\s[^<>]*)?>`, from);
+  if (!open2) return null;
+  const innerStart = open2.index + open2[0].length;
+  const close = matchFrom(text, `</${tag}(?:\\s[^<>]*)?>`, innerStart);
+  if (!close) return null;
+  return { start: open2.index, end: close.index + close[0].length, inner: text.slice(innerStart, close.index) };
 }
-var isObject2, str, blocks, isToolResult, isFailedResult, texts, joinTexts;
+function matchFrom(text, pattern, from) {
+  const regex = new RegExp(pattern, "g");
+  regex.lastIndex = from;
+  return regex.exec(text);
+}
+var SERVICE_TAGS, WRAPPER_TAGS, NOT_HUMAN, withoutTagLines, isObject2, str, blocks, isToolResult, isFailedResult, texts, joinTexts;
 var init_transcript = __esm({
   "src/transcript.ts"() {
     "use strict";
+    SERVICE_TAGS = [
+      "system-reminder",
+      "local-command-stdout",
+      "local-command-stderr",
+      "bash-stdout",
+      "bash-stderr",
+      "preview-annotation-context",
+      "ide_opened_file",
+      "ide_selection",
+      "user-prompt-submit-hook"
+    ];
+    WRAPPER_TAGS = ["pasted_content", "user_memory_input"];
+    NOT_HUMAN = new RegExp(
+      `^(?:\\[Request interrupted|<(?:${[
+        "side-sessions-event",
+        "ci-monitor-event",
+        "task-notification",
+        "system-notification",
+        "agent-message",
+        "cross-session-message",
+        "teammate-message",
+        "channel-message",
+        "local-command-stdout",
+        "local-command-stderr",
+        "bash-stdout",
+        "bash-stderr"
+      ].join("|")})(?![\\w-]))`
+    );
+    withoutTagLines = (inner) => inner.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
     isObject2 = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
     str = (v) => typeof v === "string" ? v : "";
     blocks = (content) => Array.isArray(content) ? content.filter(isObject2) : [];
@@ -744,8 +780,8 @@ function importAll() {
   const config2 = loadConfig();
   if (!config2) return result;
   result.setup = true;
-  const state = loadState();
-  const before = JSON.stringify([...state]);
+  const before = readState();
+  const state = parseState(before);
   let cards;
   const run2 = { config: config2, state, newWorkspaces: /* @__PURE__ */ new Set(), cards: () => cards ??= cardsById() };
   const attempt = (path, action) => {
@@ -763,7 +799,7 @@ function importAll() {
       result.broken += broken;
     });
   }
-  if (JSON.stringify([...state]) !== before) {
+  if (renderState(state) !== before) {
     attempt(stateFile(), () => saveState(state));
   }
   result.newWorkspaces = [...run2.newWorkspaces];
@@ -808,7 +844,7 @@ function importSession(run2, id, path) {
   if (known?.card && source.size < known.size) {
     throw new Error("ckeep: \u0442\u0440\u0430\u043D\u0441\u043A\u0440\u0438\u043F\u0442 \u0441\u0442\u0430\u043B \u043A\u043E\u0440\u043E\u0447\u0435, \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u0430\u044F \u043A\u043E\u043F\u0438\u044F \u043E\u0441\u0442\u0430\u0432\u043B\u0435\u043D\u0430 / transcript became shorter, the stored copy is kept");
   }
-  if (known && known.size === source.size && known.mtime === source.mtimeMs) {
+  if (known && !known.stale && known.size === source.size && known.mtime === source.mtimeMs) {
     const outcome = settled(run2, known);
     if (outcome) return { outcome, broken: 0 };
   }
@@ -839,6 +875,7 @@ function rebuild(run2, id, path, source) {
     return { outcome: "excluded", broken };
   }
   if (session.messages.length === 0) {
+    if (known?.card) removeSession(run2, id);
     run2.state.set(id, { ...entry, card: null });
     return { outcome: "empty", broken };
   }
@@ -961,6 +998,17 @@ function writeSession(run2, meta3, messages) {
   run2.cards().set(meta3.id, [card]);
   return card;
 }
+function removeSession(run2, id) {
+  for (const card of run2.cards().get(id) ?? lostCard(run2, id)) {
+    const path = join5(storeDir(), card);
+    const dir = dirname3(path);
+    const name = basename2(path, ".md");
+    const temporary = list(dir).filter((f) => f.startsWith(`${name}.`) && /^(?:\.log|\.handoff)?\.md\.[\w-]+\.tmp$/.test(f.slice(name.length)));
+    for (const file2 of [...temporary.map((f) => join5(dir, f)), handoffPath(path), logPath(path), path]) rmSync2(file2, { force: true });
+    removeIfEmpty(dir);
+  }
+  run2.cards().delete(id);
+}
 function lostCard(run2, id) {
   const card = run2.state.get(id)?.card;
   return card && !readCard(join5(storeDir(), card)) ? [card] : [];
@@ -982,8 +1030,11 @@ function moveAway(old, card) {
     }
   }
   for (const file2 of [from, logPath(old), old]) rmSync2(file2, { force: true });
+  removeIfEmpty(dirname3(old));
+}
+function removeIfEmpty(dir) {
   try {
-    rmdirSync(dirname3(old));
+    rmdirSync(dir);
   } catch {
   }
 }
@@ -1154,17 +1205,24 @@ function readHead(path) {
     closeSync(fd);
   }
 }
-function loadState() {
+function saveState(state) {
+  writeFileAtomic(stateFile(), renderState(state));
+}
+function readState() {
   try {
-    const data = JSON.parse(readFileSync4(stateFile(), "utf8"));
-    return new Map(Object.entries(data).filter(([, entry]) => isEntry(entry)));
+    return readFileSync4(stateFile(), "utf8");
+  } catch {
+    return "";
+  }
+}
+function parseState(text) {
+  try {
+    const { version: version2, ...sessions } = JSON.parse(text);
+    const entries = Object.entries(sessions).filter(([, entry]) => isEntry(entry));
+    return new Map(version2 === STORE_VERSION ? entries : entries.map(([id, entry]) => [id, { ...entry, stale: true }]));
   } catch {
     return /* @__PURE__ */ new Map();
   }
-}
-function saveState(state) {
-  writeFileAtomic(stateFile(), `${JSON.stringify(Object.fromEntries(state), null, 1)}
-`);
 }
 function list(dir) {
   try {
@@ -1174,7 +1232,7 @@ function list(dir) {
     throw e;
   }
 }
-var LIMITS, REPORTS, LAST_MESSAGES, stateFile, logPath, handoffPath, validTime, sectionText, yamlValue, oneLine, HEADER, FILES, COMMANDS, BREAK, isEntry, isMissing, fileSize, modified;
+var STORE_VERSION, LIMITS, REPORTS, LAST_MESSAGES, stateFile, logPath, handoffPath, validTime, sectionText, yamlValue, oneLine, HEADER, FILES, COMMANDS, BREAK, loadState, renderState, isEntry, isMissing, fileSize, modified;
 var init_store = __esm({
   "src/store.ts"() {
     "use strict";
@@ -1183,6 +1241,7 @@ var init_store = __esm({
     init_redact();
     init_transcript();
     init_workspace();
+    STORE_VERSION = 2;
     LIMITS = { command: 500, title: 80, request: 2e3, plan: 4e3, report: 1500, message: 600 };
     REPORTS = 2;
     LAST_MESSAGES = 6;
@@ -1198,6 +1257,9 @@ ${parts.join("\n\n")}`] : [];
     FILES = "[files] ";
     COMMANDS = "[commands] ";
     BREAK = " \u23CE ";
+    loadState = () => parseState(readState());
+    renderState = (state) => `${JSON.stringify({ version: STORE_VERSION, ...Object.fromEntries(state) }, null, 1)}
+`;
     isEntry = (e) => typeof e?.size === "number" && typeof e.mtime === "number" && typeof e.cwd === "string" && typeof e.dir === "string" && (e.card === null || typeof e.card === "string");
     isMissing = (e) => e.code === "ENOENT";
     fileSize = (path) => statSync2(path, { throwIfNoEntry: false })?.size ?? -1;

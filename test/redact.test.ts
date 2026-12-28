@@ -40,6 +40,8 @@ test('tokens of known services', () => {
 });
 
 const hex = (length: number) => '0a1b2c3d4e5f6789'.repeat(Math.ceil(length / 16)).slice(0, length);
+/** A key may happen to have no digits. */
+const letters = (length: number) => 'aBqdEfgHkjLmnRpstUvWxyzCiDo'.repeat(Math.ceil(length / 27)).slice(0, length);
 /** Invented values in the format of each provider. */
 const API_KEYS = [
   'sk' + '-proj-' + alnum(48) + '_-' + alnum(20),
@@ -80,6 +82,8 @@ const API_KEYS = [
   'wh' + 'sec_' + alnum(32),
   'sk' + '_' + alnum(28),
   ...['appl', 'goog', 'amzn', 'strp'].map((store) => store + '_' + alnum(27)),
+  ...['appl', 'goog', 'amzn', 'strp', 'sk'].map((store) => store + '_' + letters(27)),
+  'r' + 'e_' + letters(8) + '_' + letters(24),
   'sb' + 'p_' + hex(40),
   'sb' + '_secret_' + alnum(22) + '_' + alnum(8),
   'sb' + '_publishable_' + alnum(22) + '_' + alnum(8),
@@ -113,6 +117,9 @@ test('API keys of providers', () => {
     'hf_transformers_model_loader_for_tests',
     'sk_slovak_translation_messages_file',
     'goog_analytics_measurement_identifier',
+    ...['appl', 'goog', 'amzn', 'strp', 'sk'].map((store) => `${store}_somethingverylongnamehere`),
+    're_validates_somethingverylongnamehere',
+    're_validate_somethingverylongnamehere',
     'phc_rounds and gsk_test and xai-models and pplx-online',
     'monkey-' + hex(32),
     'cache-key-' + hex(32),

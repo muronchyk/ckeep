@@ -48,6 +48,12 @@ export interface ImportResult {
   failed: { path: string; error: string }[];
 }
 
+/**
+ * Bump whenever the transcript parser, the redaction rules or the card or log format change:
+ * then the next import rebuilds every session whose transcript still exists.
+ */
+export const STORE_VERSION = 2;
+
 type Outcome = 'imported' | 'unchanged' | 'excluded' | 'empty';
 
 /** What is remembered about a transcript in state.json. */
@@ -60,6 +66,8 @@ export interface Entry {
   cwd: string;
   dir: string;
   excluded?: boolean;
+  /** Imported by another STORE_VERSION and not rebuilt since. */
+  stale?: boolean;
 }
 
 interface Session {
@@ -105,8 +113,8 @@ export function importAll(): ImportResult {
   if (!config) return result;
   result.setup = true;
 
-  const state = loadState();
-  const before = JSON.stringify([...state]);
+  const before = readState();
+  const state = parseState(before);
   let cards: Map<string, string[]> | undefined;
   const run: Run = { config, state, newWorkspaces: new Set(), cards: () => (cards ??= cardsById()) };
   const attempt = (path: string, action: () => void) => {
@@ -125,7 +133,7 @@ export function importAll(): ImportResult {
       result.broken += broken;
     });
   }
-  if (JSON.stringify([...state]) !== before) {
+  if (renderState(state) !== before) {
     attempt(stateFile(), () => saveState(state));
   }
   result.newWorkspaces = [...run.newWorkspaces];
@@ -178,7 +186,7 @@ function importSession(run: Run, id: string, path: string): { outcome: Outcome; 
   if (known?.card && source.size < known.size) {
     throw new Error('ckeep: транскрипт стал короче, сохранённая копия оставлена / transcript became shorter, the stored copy is kept');
   }
-  if (known && known.size === source.size && known.mtime === source.mtimeMs) {
+  if (known && !known.stale && known.size === source.size && known.mtime === source.mtimeMs) {
     const outcome = settled(run, known);
     if (outcome) return { outcome, broken: 0 };
   }
@@ -217,6 +225,8 @@ function rebuild(run: Run, id: string, path: string, source: { size: number; mti
     return { outcome: 'excluded', broken };
   }
   if (session.messages.length === 0) {
+    // Without a record of the import the transcript may simply have been cut, so files found in the store are kept
+    if (known?.card) removeSession(run, id);
     run.state.set(id, { ...entry, card: null });
     return { outcome: 'empty', broken };
   }
@@ -353,6 +363,19 @@ function writeSession(run: Run, meta: Omit<Card, 'path' | 'hasHandoff'>, message
   return card;
 }
 
+/** Deletes everything stored about a session in which only service text was found. */
+function removeSession(run: Run, id: string): void {
+  for (const card of run.cards().get(id) ?? lostCard(run, id)) {
+    const path = join(storeDir(), card);
+    const dir = dirname(path);
+    const name = basename(path, '.md');
+    const temporary = list(dir).filter((f) => f.startsWith(`${name}.`) && /^(?:\.log|\.handoff)?\.md\.[\w-]+\.tmp$/.test(f.slice(name.length)));
+    for (const file of [...temporary.map((f) => join(dir, f)), handoffPath(path), logPath(path), path]) rmSync(file, { force: true });
+    removeIfEmpty(dir);
+  }
+  run.cards().delete(id);
+}
+
 /** The place of a card that was deleted or spoiled by hand: its log and handoff may still be there. */
 function lostCard(run: Run, id: string): string[] {
   const card = run.state.get(id)?.card;
@@ -382,8 +405,12 @@ export function moveAway(old: string, card: string): void {
     }
   }
   for (const file of [from, logPath(old), old]) rmSync(file, { force: true });
+  removeIfEmpty(dirname(old));
+}
+
+function removeIfEmpty(dir: string): void {
   try {
-    rmdirSync(dirname(old)); // only if it is empty
+    rmdirSync(dir);
   } catch {
     // other sessions are still there
   }
@@ -596,19 +623,37 @@ function readHead(path: string): string | null {
 
 // ---------------------------------------------------------------- state and small helpers
 
-/** The state is a cache: a missing or broken file only means that everything is imported again. */
-export function loadState(): Map<string, Entry> {
+/**
+ * The state is a cache: a missing or broken file only means that everything is imported again.
+ * In the file the version stands next to the sessions. If it is not ours, every entry comes out as stale, and stays so
+ * until its session is rebuilt; that is why the state can always be saved with our version.
+ */
+export const loadState = (): Map<string, Entry> => parseState(readState());
+
+export function saveState(state: Map<string, Entry>): void {
+  writeFileAtomic(stateFile(), renderState(state));
+}
+
+function readState(): string {
   try {
-    const data: unknown = JSON.parse(readFileSync(stateFile(), 'utf8'));
-    return new Map(Object.entries(data as Record<string, Entry>).filter(([, entry]) => isEntry(entry)));
+    return readFileSync(stateFile(), 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+function parseState(text: string): Map<string, Entry> {
+  try {
+    const { version, ...sessions } = JSON.parse(text) as Record<string, unknown>;
+    const entries = Object.entries(sessions as Record<string, Entry>).filter(([, entry]) => isEntry(entry));
+    return new Map(version === STORE_VERSION ? entries : entries.map(([id, entry]) => [id, { ...entry, stale: true }]));
   } catch {
     return new Map();
   }
 }
 
-export function saveState(state: Map<string, Entry>): void {
-  writeFileAtomic(stateFile(), `${JSON.stringify(Object.fromEntries(state), null, 1)}\n`);
-}
+const renderState = (state: Map<string, Entry>): string =>
+  `${JSON.stringify({ version: STORE_VERSION, ...Object.fromEntries(state) }, null, 1)}\n`;
 
 const isEntry = (e: Partial<Entry> | null): boolean =>
   typeof e?.size === 'number' &&

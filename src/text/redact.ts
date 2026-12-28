@@ -3,7 +3,10 @@ type Rule = [pattern: RegExp, replacement: string | ((match: string, ...groups: 
 /** The start of a token: not in the middle of a word. In JSON text a word may follow a written `\n`. */
 const START = '(?:(?<![A-Za-z0-9_]|[A-Za-z0-9]-)|(?<=\\\\[nrt]))';
 
-/** Keys of providers with a known prefix. Where the prefix looks like a word, the length or a digit is what tells a key. */
+/** Not a lowercase word: there is a digit, or both upper and lower case. A random key may have no digits. */
+const NOT_A_WORD = '(?:(?=[A-Za-z]{0,60}\\d)|(?=[a-z]{0,60}[A-Z])(?=[A-Z]{0,60}[a-z]))';
+
+/** Keys of providers with a known prefix. Where the prefix looks like a word, the length, a digit or mixed case is what tells a key. */
 const API_KEY = new RegExp(
   `${START}(?:${[
     'pplx-[A-Za-z0-9]{32,}', // Perplexity
@@ -18,13 +21,13 @@ const API_KEY = new RegExp(
     'sntrys_[\\w+/=]{40,}|sntryu_[0-9a-f]{64}', // Sentry
     'ph[cx]_[A-Za-z0-9]{32,}', // PostHog
     'SG\\.[\\w-]{22}\\.[\\w-]{43}', // SendGrid
-    're_(?=\\w{0,60}\\d)(?=\\w{0,60}[A-Z])\\w{20,}', // Resend
+    `re_(?:[A-Za-z0-9]{8}_${NOT_A_WORD}[A-Za-z0-9]{20,}|(?=\\w{0,60}\\d)(?=\\w{0,60}[A-Z])\\w{20,})`, // Resend
     'key-[0-9a-f]{32}(?!\\w)', // Mailgun
     'SK[0-9a-f]{32}(?!\\w)', // Twilio
     '(?:[MNO][DTjz][AEIMQUYcgk][w-z0-5]){5}[\\w-]{2,8}\\.[\\w-]{6}\\.[\\w-]{27,}', // Discord: the first part is a number in base64
     'shp(?:at|ss|ca|pa)_[0-9a-fA-F]{32}', // Shopify
     '[prs]k_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9+/=]{24,}', // Stripe
-    '(?:sk|appl|goog|amzn|strp)_(?=[A-Za-z]{0,60}\\d)[A-Za-z0-9]{20,}', // RevenueCat
+    `(?:sk|appl|goog|amzn|strp)_${NOT_A_WORD}[A-Za-z0-9]{20,}`, // RevenueCat
     'sbp_[0-9a-f]{40}|sb_(?:secret|publishable)_[\\w-]{20,}', // Supabase
     '[ps]k\\.eyJ[\\w-]{16,}\\.[\\w-]{16,}', // Mapbox
     'pypi-AgE[\\w-]{50,}', // PyPI

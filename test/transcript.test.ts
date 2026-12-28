@@ -221,13 +221,86 @@ test('assistant text is not cleaned', () => {
   assert.deepEqual(events(assistant(quote)), [message('assistant', quote)]);
 });
 
+test('cleaning: a shell command of the human becomes "!cmd", its output is removed', () => {
+  const input = '<bash-input>echo $& $1</bash-input>';
+  const result = '<bash-stdout>out\nput</bash-stdout><bash-stderr>warning</bash-stderr>';
+  assert.deepEqual(events(human(input)), [message('human', '!echo $& $1')]);
+  assert.deepEqual(events(human(`${input}\n${result}`)), [message('human', '!echo $& $1')]);
+  assert.deepEqual(events(user([text(input), text(result)])), [message('human', '!echo $& $1')]);
+  assert.deepEqual(events(human(result)), []);
+  assert.deepEqual(events(human('<bash-stdout></bash-stdout><bash-stderr></bash-stderr>')), []);
+  assert.deepEqual(events(human('<bash-stdout>cut off')), []);
+  assert.deepEqual(events(human('<bash-stderr>cut off')), []);
+  assert.deepEqual(events(human('<bash-input> </bash-input>')), []);
+});
+
+test('cleaning: errors of local commands are skipped', () => {
+  assert.deepEqual(events(human('<local-command-stderr>Failed</local-command-stderr>')), []);
+  assert.deepEqual(events(human('<local-command-stderr>cut off')), []);
+  assert.deepEqual(events(human('<local-command-stderr>Failed</local-command-stderr>\nTry again')), [message('human', 'Try again')]);
+});
+
+test('app events and messages of agents are not human messages', () => {
+  const tags = [
+    'side-sessions-event', 'ci-monitor-event', 'task-notification', 'system-notification',
+    'agent-message', 'cross-session-message', 'teammate-message', 'channel-message',
+  ];
+  for (const tag of tags) {
+    for (const t of [`<${tag}>x</${tag}>`, `\n <${tag} id="1">\nx\n</${tag}>\nmore`, `<${tag}>cut off`, `<system-reminder>x</system-reminder><${tag}>x`]) {
+      assert.deepEqual(events(human(t)), [], t);
+      assert.deepEqual(events(user(t)), [], t);
+      assert.deepEqual(events(user([text(t), text('Fix it')])), [message('human', 'Fix it')], t);
+    }
+    assert.deepEqual(events(human(`What is <${tag}>?`)), [message('human', `What is <${tag}>?`)]);
+    assert.deepEqual(events(human(`<${tag}-list> is my tag`)), [message('human', `<${tag}-list> is my tag`)]);
+  }
+});
+
+test('cleaning: context added by the app, the editor and hooks is removed', () => {
+  for (const tag of ['preview-annotation-context', 'ide_opened_file', 'ide_selection', 'user-prompt-submit-hook']) {
+    assert.deepEqual(events(human(`<${tag}>a\nb</${tag}>\nFix it`)), [message('human', 'Fix it')]);
+    assert.deepEqual(events(human(`Fix it\n<${tag} id="1">a</${tag}>`)), [message('human', 'Fix it')]);
+    assert.deepEqual(events(human(`<${tag}>only this</${tag}>`)), []);
+    assert.deepEqual(events(human(`<${tag}> unclosed`)), [message('human', `<${tag}> unclosed`)]);
+  }
+});
+
+test('cleaning: wrappers are removed, their text stays', () => {
+  for (const tag of ['pasted_content', 'user_memory_input']) {
+    assert.deepEqual(events(human(`Look:\n<${tag} id="a1">\nline 1\n\nline 2\n</${tag} id="a1">\nFix it`)), [
+      message('human', 'Look:\nline 1\n\nline 2\nFix it'),
+    ]);
+    assert.deepEqual(events(human(`<${tag}>one</${tag}> and <${tag}>two</${tag}>`)), [message('human', 'one and two')]);
+    assert.deepEqual(events(human(`<${tag}> unclosed`)), [message('human', `<${tag}> unclosed`)]);
+  }
+});
+
+test('cleaning: pasted text that starts like an app event is kept', () => {
+  for (const pasted of ['<task-notification>x</task-notification>', '[Request interrupted by user]']) {
+    assert.deepEqual(events(human(`<pasted_content>\n${pasted}\n</pasted_content>\nWhat is it?`)), [message('human', `${pasted}\nWhat is it?`)]);
+  }
+});
+
+test('cleaning: unknown tags are ordinary text', () => {
+  for (const t of ['<div class="a">x</div>', '<new-service-tag>x</new-service-tag> Fix it', '<bash-inputs>x</bash-inputs>', '<command-name>/x', '</bash-stdout> x', '<']) {
+    assert.deepEqual(events(human(t)), [message('human', t)]);
+  }
+});
+
 // --- Robustness ---
+
+const tags = [
+  'system-reminder', 'local-command-stdout', 'local-command-stderr', 'command-name', 'command-message', 'command-args',
+  'bash-input', 'bash-stdout', 'bash-stderr', 'side-sessions-event', 'preview-annotation-context', 'ide_opened_file',
+  'ide_selection', 'user-prompt-submit-hook', 'pasted_content', 'user_memory_input', 'result',
+];
+const allTags = `x${tags.map((tag) => `<${tag} a="1">x</${tag}>`).join('')}`;
 
 test('malformed fields never throw and never give wrong types', () => {
   const junk = [null, true, 0, 7, '', 'text', [], [null], [[]], [5, 'x', { type: 'text', text: 5 }], {}, { type: 5 }, { a: null }];
   const samples = [
     human('x'), assistant('x'), edit('/w/a.ts'), bash('ls'), toolError('t1'), answer('Q', 'A'), plan('x'), agentDone('x'), handback('x'),
-    notification('x'), user([text('x')]), { type: 'custom-title', customTitle: 'x' }, { type: 'ai-title', aiTitle: 'x' },
+    notification('x'), user([text('x')]), human(allTags), user([text(allTags), text('x')]), { type: 'custom-title', customTitle: 'x' }, { type: 'ai-title', aiTitle: 'x' },
   ].map((line) => ({ uuid: 'u1', timestamp: ts, cwd: '/w', isMeta: false, isSidechain: false, toolUseResult: null, origin: null, ...line }));
   let checked = 0;
   for (const sample of samples) {
@@ -259,13 +332,25 @@ test('truncated lines never throw', () => {
   assert.deepEqual(parseLine('['.repeat(1_000_000)), [{ kind: 'broken' }]);
 });
 
+test('any mix of tag pieces is parsed without errors and keeps the real text', () => {
+  const pieces = tags.flatMap((tag) => [`<${tag}>`, `</${tag}>`, `<${tag} `, `<${tag}`, `</${tag}`]).concat('>', '<', '\n', '$&');
+  let seed = 1;
+  const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n; // the same mixes in every run
+  for (let i = 0; i < 5000; i++) {
+    const mix = Array.from({ length: 1 + next(8) }, () => pieces[next(pieces.length)]).join('');
+    const line = user([text(mix), text('Fix it')], { origin: { kind: 'human' } });
+    const [event, ...others] = events(line);
+    assert.ok(event?.kind === 'message' && event.text.endsWith('Fix it') && others.length === 0, mix);
+  }
+});
+
 test('lines of 1 MB, including unclosed tags, are parsed fast', () => {
-  const tags = ['<system-reminder>', '<local-command-stdout>', '<command-name>', '<command-message>', '<command-args>', '<result>'];
-  const long = ['x', ...tags, '<system-reminder></system-reminder>'].map((s) => s.repeat(Math.ceil(1_000_000 / s.length)));
+  const pieces = tags.flatMap((tag) => [`<${tag}>`, `<${tag} `, `<${tag}></${tag}>`, `<${tag}>x</${tag} `]);
+  const long = ['x', ...pieces].map((s) => s.repeat(Math.ceil(1_000_000 / s.length)));
   const start = performance.now();
   for (const t of long) for (const line of [human(t), assistant(t), notification(t)]) parse(line);
   const elapsed = performance.now() - start;
-  assert.ok(elapsed < 2000, `${elapsed} ms`); // 24 lines
+  assert.ok(elapsed / long.length < 200, `${elapsed} ms`); // three lines of 1 MB for each piece
   assert.deepEqual(events(human(long[0]!)), [message('human', long[0]!)]);
 });
 

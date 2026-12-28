@@ -8,7 +8,9 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { promisify } from 'node:util';
 import { addWorkspace } from '../src/workspace.ts';
 import { loadConfig, saveConfig, type Config } from '../src/config.ts';
-import { findCard, importAll, listCards, readLog, type Card } from '../src/store.ts';
+import { getHandoff, saveHandoff } from '../src/handoff.ts';
+import { forget } from '../src/manage.ts';
+import { findCard, importAll, listCards, readLog, STORE_VERSION, type Card } from '../src/store.ts';
 import {
   agentDone, answer, assistant, bash, edit, handback, human, makeSession, plan, setUp, tempEnv, toolError,
 } from './helpers.ts';
@@ -548,6 +550,124 @@ test('a card with a very long list of files is read whole', () => {
   assert.deepEqual(onlyCard().files, files);
 });
 
+/** Changes the version in state.json; without a number the file looks as it did before versions existed. */
+const setVersion = (version?: number) => {
+  const file = join(store(), 'state.json');
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), version }));
+};
+const storedVersion = () => JSON.parse(readFileSync(join(store(), 'state.json'), 'utf8')).version;
+/** Puts text into the log that the current rules would not have written. */
+const spoilLog = (card: Card) => {
+  const log = card.path.replace(/\.md$/, '.log.md');
+  writeFileSync(log, readFileSync(log, 'utf8').replaceAll('one', 'old text'));
+};
+const service = (size: number) => ({ type: 'user', isMeta: true, message: { role: 'user', content: 'x'.repeat(size) } });
+
+test('another store version: every session is rebuilt once', () => {
+  makeSession({ id: ID, cwd: app, lines: [human('one')] });
+  makeSession({ id: 'other-one', cwd: app, lines: [human('one')] });
+  makeSession({ id: 'empty-one', cwd: app, lines: [service(5)] });
+  importAll();
+  const before = stored();
+  for (const version of [undefined, STORE_VERSION - 1, STORE_VERSION + 1]) {
+    setVersion(version);
+    listCards().forEach(spoilLog);
+    assert.deepEqual(counts(), { imported: 2, unchanged: 0, excluded: 0, empty: 1 });
+    assert.deepEqual(listCards().map((c) => readLog(c)[0]!.text), ['one', 'one']);
+    assert.deepEqual(stored(), before);
+    assert.equal(storedVersion(), STORE_VERSION);
+    assert.deepEqual(counts(), { imported: 0, unchanged: 2, excluded: 0, empty: 1 });
+  }
+});
+
+test('another store version: a removed worktree is still known, files without a transcript stay', () => {
+  const worktree = join(tmp, 'w', 'app-fix');
+  mkdirSync(worktree, { recursive: true });
+  writeFileSync(join(worktree, '.git'), `gitdir: ${app}/.git/worktrees/app-fix\n`);
+  makeSession({ id: ID, cwd: worktree, lines: [human('one')] });
+  const gone = makeSession({ id: 'gone-session', cwd: app, lines: [human('one')] });
+  importAll();
+  rmSync(worktree, { recursive: true });
+  rmSync(gone);
+  spoilLog(findCard('gone-session')!);
+  setVersion();
+  assert.deepEqual(counts(), { imported: 1, unchanged: 0, excluded: 0, empty: 0 });
+  assert.deepEqual(listCards().map((c) => c.workspace), ['app', 'app']);
+  assert.equal(readLog(findCard('gone-session')!)[0]!.text, 'old text');
+  assert.equal(storedVersion(), STORE_VERSION);
+});
+
+test('another store version: a session that failed is tried again, the others are not rebuilt', () => {
+  const file = makeSession({ id: ID, cwd: app, lines: [human('one')] });
+  makeSession({ id: 'other-one', cwd: app, lines: [human('one')] });
+  importAll();
+  const whole = readFileSync(file);
+  spoilLog(findCard(ID)!);
+  setVersion();
+  truncateSync(file, 10);
+  assert.deepEqual([importAll().imported, importAll().unchanged], [1, 1]);
+  writeFileSync(file, whole);
+  assert.deepEqual(counts(), { imported: 1, unchanged: 1, excluded: 0, empty: 0 });
+  assert.equal(readLog(findCard(ID)!)[0]!.text, 'one');
+});
+
+test('another store version: forgetting a session before the import does not cancel the rebuild', () => {
+  makeSession({ id: ID, cwd: app, lines: [human('one')] });
+  makeSession({ id: 'other-one', cwd: app, lines: [human('one')] });
+  importAll();
+  setVersion();
+  forget('other-one');
+  assert.deepEqual(counts(), { imported: 1, unchanged: 0, excluded: 1, empty: 0 });
+});
+
+test('a session that turned out to be empty disappears from the store', () => {
+  makeSession({ id: ID, cwd: app, lines: [human('one')] });
+  makeSession({ id: OTHER, cwd: app, lines: [human('two')] });
+  importAll();
+  const { path } = findCard(ID)!;
+  saveHandoff(ID, 'my handoff');
+  writeFileSync(`${path}.0000-1.tmp`, 'one');
+  writeFileSync(`${path.replace(/\.md$/, '.log.md')}.0000-2.tmp`, 'one');
+  makeSession({ id: ID, cwd: app, lines: [service(500)] });
+  setVersion();
+  assert.deepEqual(counts(), { imported: 1, unchanged: 0, excluded: 0, empty: 1 });
+  assert.deepEqual(stored().filter((f) => f.startsWith('app')), [`app/2026-12-20-${OTHER}.log.md`, `app/2026-12-20-${OTHER}.md`]);
+  assert.equal(findCard(ID), null);
+  assert.deepEqual(counts(), { imported: 0, unchanged: 1, excluded: 0, empty: 1 });
+});
+
+test('an empty transcript without a record of its import does not delete the stored copy', () => {
+  makeSession({ id: ID, cwd: app, lines: [human('one')] });
+  importAll();
+  makeSession({ id: ID, cwd: app, lines: [service(5)] });
+  rmSync(join(store(), 'state.json'));
+  for (let i = 0; i < 2; i++) {
+    assert.equal(importAll().empty, 1);
+    assert.deepEqual(texts(), ['one']);
+    setVersion();
+  }
+});
+
+test('a handoff saved with more messages than the session has now is still readable', () => {
+  const lines = [human('one'), assistant('two'), human('three')];
+  makeSession({ id: ID, cwd: app, lines });
+  importAll();
+  saveHandoff(ID, 'my handoff');
+  const saved = readFileSync(handoffOf(onlyCard()), 'utf8');
+
+  makeSession({ id: ID, cwd: app, lines: [service(500), service(5), human('three')] }); // the last request is the same
+  setVersion();
+  importAll();
+  assert.equal(onlyCard().messages, 1);
+  assert.deepEqual(getHandoff(ID), { state: 'fresh', body: 'my handoff' });
+
+  makeSession({ id: ID, cwd: app, lines: [human('one'), service(2000), service(5)] }); // the last request is another one
+  setVersion();
+  importAll();
+  assert.deepEqual(getHandoff(ID), { state: 'stale', body: 'my handoff', added: null, parts: 1 });
+  assert.equal(readFileSync(handoffOf(onlyCard()), 'utf8'), saved);
+});
+
 test('two imports at once', async () => {
   for (let n = 0; n < 20; n++) {
     const cwd = join(tmp, 'w', `project-${n % 4}`);
@@ -556,15 +676,32 @@ test('two imports at once', async () => {
   const script = `import { importAll } from ${JSON.stringify(new URL('../src/store.ts', import.meta.url).href)};
     const { failed } = importAll(); if (failed.length) { console.error(failed); process.exit(1); }`;
   const run = () => promisify(execFile)(process.execPath, ['--no-warnings', '--input-type=module', '-e', script]);
+  const check = () => {
+    const cards = listCards();
+    assert.equal(cards.length, 20);
+    assert.equal(new Set(cards.map((c) => c.id)).size, 20);
+    for (const card of cards) assert.equal(readLog(card).length, 200);
+    assert.equal(sessionFiles().length, 40);
+    assert.deepEqual(stored().filter((f) => f.endsWith('.tmp')), []);
+  };
   await Promise.all([run(), run()]); // rejects if the exit code is not 0
-  const cards = listCards();
-  assert.equal(cards.length, 20);
-  assert.equal(new Set(cards.map((c) => c.id)).size, 20);
-  for (const card of cards) assert.equal(readLog(card).length, 200);
-  assert.equal(sessionFiles().length, 40);
-  assert.deepEqual(stored().filter((f) => f.endsWith('.tmp')), []);
+  check();
   importAll(); // settles whatever was lost in the race
   assert.deepEqual([listCards().length, importAll().unchanged], [20, 20]);
+
+  // Both find another version and rebuild everything; one session turned out to be empty
+  makeSession({ id: '00000000-x', cwd: join(tmp, 'w', 'project-0'), lines: [service(200_000)] });
+  makeSession({ id: '00000020-x', cwd: join(tmp, 'w', 'project-0'), lines: Array.from({ length: 200 }, (_, i) => human(`message ${i}`)) });
+  listCards().forEach((card) => writeFileSync(handoffOf(card), 'my handoff'));
+  setVersion();
+  await Promise.all([run(), run()]);
+  assert.equal(sessionFiles().filter((f) => f.endsWith('.handoff.md')).length, 19);
+  listCards().forEach((card) => rmSync(handoffOf(card), { force: true }));
+  check();
+  assert.equal(findCard('00000000-x'), null);
+  assert.equal(storedVersion(), STORE_VERSION);
+  importAll();
+  assert.equal(importAll().unchanged, 20);
 });
 
 test('only the owner can read the store', () => {

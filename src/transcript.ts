@@ -136,16 +136,37 @@ function changedFile(tool: unknown, input: Json): string {
   return '';
 }
 
-/** Removes what Claude Code itself adds to the text of the human. */
+/** Written by Claude Code, hooks or the editor. Removed together with the content. */
+const SERVICE_TAGS = [
+  'system-reminder', 'local-command-stdout', 'local-command-stderr', 'bash-stdout', 'bash-stderr',
+  'preview-annotation-context', 'ide_opened_file', 'ide_selection', 'user-prompt-submit-hook',
+];
+/** The content belongs to the human, only the tags are removed. */
+const WRAPPER_TAGS = ['pasted_content', 'user_memory_input'];
+/** A text that starts like this was not written by the human: app events, messages of agents, cut-off command output. */
+const NOT_HUMAN = new RegExp(
+  `^(?:\\[Request interrupted|<(?:${[
+    'side-sessions-event', 'ci-monitor-event', 'task-notification', 'system-notification',
+    'agent-message', 'cross-session-message', 'teammate-message', 'channel-message',
+    'local-command-stdout', 'local-command-stderr', 'bash-stdout', 'bash-stderr',
+  ].join('|')})(?![\\w-]))`,
+);
+
+/** Removes what Claude Code itself adds to the text of the human. Unknown and unclosed tags stay as text. */
 function cleanHumanText(text: string): string {
-  const cleaned = unwrapCommand(cutTag(cutTag(text, 'system-reminder'), 'local-command-stdout')).trim();
-  return cleaned.startsWith('<local-command-stdout>') || cleaned.startsWith('[Request interrupted') ? '' : cleaned;
+  const own = SERVICE_TAGS.reduce((t, tag) => replaceTag(t, tag, () => ''), text).trim();
+  if (NOT_HUMAN.test(own)) return ''; // before unwrapping: pasted text may start with anything
+  const commands = replaceTag(unwrapCommand(own), 'bash-input', (command) => (command.trim() ? `!${command.trim()}` : ''));
+  return WRAPPER_TAGS.reduce((t, tag) => replaceTag(t, tag, withoutTagLines), commands).trim();
 }
+
+/** Tags on their own lines leave no empty lines behind. */
+const withoutTagLines = (inner: string) => inner.replace(/^\r?\n/, '').replace(/\r?\n$/, '');
 
 /** <command-name>/x</command-name>…<command-args>y</command-args> → /x y */
 function unwrapCommand(text: string): string {
   if (!findTag(text, 'command-name')) return text;
-  const rest = cutTag(text, 'command-message');
+  const rest = replaceTag(text, 'command-message', () => '');
   const name = findTag(rest, 'command-name');
   if (!name) return text;
   const args = findTag(rest, 'command-args', name.end);
@@ -153,25 +174,30 @@ function unwrapCommand(text: string): string {
   return rest.slice(0, name.start) + command + rest.slice((args ?? name).end);
 }
 
-function cutTag(text: string, tag: string): string {
-  let kept = '';
+function replaceTag(text: string, tag: string, replacement: (inner: string) => string): string {
+  let result = '';
   let from = 0;
   for (let found = findTag(text, tag); found; found = findTag(text, tag, from)) {
-    kept += text.slice(from, found.start);
+    result += text.slice(from, found.start) + replacement(found.inner);
     from = found.end;
   }
-  return kept + text.slice(from);
+  return result + text.slice(from);
 }
 
-/** indexOf instead of a regular expression: the time stays linear on long texts with unclosed tags. */
+/** Both tags may have attributes. Two separate searches keep the time linear on long texts with unclosed tags. */
 function findTag(text: string, tag: string, from = 0): { start: number; end: number; inner: string } | null {
-  const open = `<${tag}>`;
-  const close = `</${tag}>`;
-  const start = text.indexOf(open, from);
-  if (start < 0) return null;
-  const closeAt = text.indexOf(close, start + open.length);
-  if (closeAt < 0) return null;
-  return { start, end: closeAt + close.length, inner: text.slice(start + open.length, closeAt) };
+  const open = matchFrom(text, `<${tag}(?:\\s[^<>]*)?>`, from);
+  if (!open) return null;
+  const innerStart = open.index + open[0].length;
+  const close = matchFrom(text, `</${tag}(?:\\s[^<>]*)?>`, innerStart);
+  if (!close) return null;
+  return { start: open.index, end: close.index + close[0].length, inner: text.slice(innerStart, close.index) };
+}
+
+function matchFrom(text: string, pattern: string, from: number): RegExpExecArray | null {
+  const regex = new RegExp(pattern, 'g');
+  regex.lastIndex = from;
+  return regex.exec(text);
 }
 
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
