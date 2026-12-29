@@ -2,8 +2,6 @@
 
 A Claude Code plugin that keeps your sessions as Markdown files in `~/.ckeep` and brings a past session into the current one when you ask.
 
-[Русская версия](README.ru.md)
-
 ## Why
 
 Claude Code starts every session from scratch. What you decided last week sits in a transcript you can't search, and by default Claude Code deletes transcripts after 30 days. If you work in several projects, their histories are mixed together.
@@ -134,3 +132,5 @@ When the rules for parsing or masking change, ckeep rebuilds its files from the 
 ## License
 
 MIT. Written by Viktar Muronchyk. Licenses of the bundled libraries are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+[RU version](README.ru.md)
