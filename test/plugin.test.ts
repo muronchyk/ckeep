@@ -119,6 +119,13 @@ test('manifests: names, version and source', () => {
   assert.deepEqual(marketplace.plugins.map((p: any) => [p.name, p.source]), [['ckeep', './']]);
 });
 
+test('the MCP server is declared in plugin.json: in this repository Claude Code would also load a root .mcp.json as a project server', () => {
+  assert.equal(existsSync(join(ROOT, '.mcp.json')), false);
+  assert.deepEqual(json('.claude-plugin/plugin.json').mcpServers, {
+    ckeep: { command: 'node', args: ['--no-warnings', '${CLAUDE_PLUGIN_ROOT}/dist/ckeep.mjs', 'mcp'] },
+  });
+});
+
 test('there is no bin folder: claude.ai does not install plugins that have one', () => {
   assert.equal(existsSync(join(ROOT, 'bin')), false);
 });
